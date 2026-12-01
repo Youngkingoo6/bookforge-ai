@@ -13,6 +13,20 @@ uv pip sync --python .venv-core/bin/python requirements-core.lock
 
 初次准备基准和 EPUBCheck 时执行下文的 `scripts/reproduce.sh`。核心验收需额外执行 `scripts/run_model_cpu.sh mineru` 生成基准解析结果。转换命令可接受 `--mineru`、`--marker`、`--paddleocr` 本地解析输出。处理目录保存原始 PDF、各版 BookIR、质量报告、EPUBCheck 证据和通过校验的导出。
 
+## 本地工作台开发与验证
+
+```bash
+uv venv --python 3.14.5 .venv-workbench
+uv pip sync --python .venv-workbench/bin/python requirements-workbench.lock
+npm --prefix frontend ci
+npm --prefix frontend run build
+.venv-workbench/bin/uvicorn workbench.api:app --host 127.0.0.1 --port 18086
+```
+
+工作台默认连接本机 15483 的开发 PostgreSQL 和 16383 的开发 Redis。另一个终端使用相同数据目录运行 `.venv-workbench/bin/celery -A workbench.worker:QUEUE worker --concurrency 1`。可使用 `BOOKFORGE_DATABASE`、`BOOKFORGE_BROKER` 和 `BOOKFORGE_DATA` 指定独立环境。设置 `BOOKFORGE_MINERU_BIN` 和 `MINERU_HOME` 并准备本地权重后，可直接从 PDF 启动 MinerU CPU 任务。
+
+准备第一阶段的模型测试输出后，执行 `python3 scripts/check_workbench.py` 与 `npm --prefix frontend run check:ui`。自定义浏览器用 `BOOKFORGE_CHROME`，自定义 API 地址用 `--base` 和 `BOOKFORGE_URL`。
+
 ## 第一阶段基准
 
 在仓库根目录执行。阶段一以离线命令行运行，下载文件和环境位于仓库的 `.cache/`、`.tools/` 和 `.venv/`。

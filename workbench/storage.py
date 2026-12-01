@@ -1,0 +1,65 @@
+"""PostgreSQL job state and per-job filesystem ownership."""
+
+from contextlib import contextmanager
+import fcntl
+import os
+from pathlib import Path
+from time import time
+
+from sqlalchemy import JSON, Boolean, Float, String, Text, create_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+
+DATA = Path(os.environ.get("BOOKFORGE_DATA", "bookforge-data")).resolve()
+EPUBCHECK = Path(os.environ.get("BOOKFORGE_EPUBCHECK", ".tools/epubcheck-5.4.0/epubcheck.jar")).resolve()
+BROKER = os.environ.get("BOOKFORGE_BROKER", "redis://127.0.0.1:16383/0")
+DATABASE = os.environ.get("BOOKFORGE_DATABASE",
+                          "postgresql+psycopg://bookforge:bookforge@127.0.0.1:15483/bookforge")
+ENGINE = create_engine(DATABASE, pool_pre_ping=True)
+Session = sessionmaker(bind=ENGINE, expire_on_commit=False)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Job(Base):
+    __tablename__ = "bookforge_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    title: Mapped[str] = mapped_column(Text)
+    rights: Mapped[str] = mapped_column(Text)
+    language: Mapped[str] = mapped_column(String(64))
+    parser: Mapped[str] = mapped_column(String(12))
+    has_sidecar: Mapped[bool] = mapped_column(Boolean, default=False)
+    source_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    operation: Mapped[str] = mapped_column(String(36))
+    action: Mapped[str] = mapped_column(String(16))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    pending: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[float] = mapped_column(Float, default=time)
+    updated_at: Mapped[float] = mapped_column(Float, default=time)
+    revision: Mapped[str | None] = mapped_column(String(64))
+    export_key: Mapped[str | None] = mapped_column(String(64))
+    pages: Mapped[int | None]
+    error: Mapped[str | None] = mapped_column(Text)
+
+    @property
+    def directory(self):
+        return DATA / self.id
+
+
+@contextmanager
+def worker_lock(directory, *, blocking=True):
+    with (directory / ".worker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def initialize():
+    DATA.mkdir(parents=True, exist_ok=True)
+    Base.metadata.create_all(ENGINE)

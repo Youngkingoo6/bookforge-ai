@@ -29,3 +29,13 @@
 | 出版与恢复 | EPUBCheck 失败时仅存诊断记录。校验发布后可按哈希检测损坏并恢复，EPUB 重建字节一致，可同时得到 USB 用 AZW3 |
 
 五项自动化用例通过。复现命令为 `.venv-core/bin/python -m unittest discover -s tests -p test_core.py -v`，所需基准与模型输出准备见 [运行手册](OPERATIONS.md)。
+
+# 第三阶段验收
+
+**结论：本地工作台通过。**
+
+- 用实际 PostgreSQL、Redis 和 Celery 处理了 26 页基准。API 验证来源区域、拒绝旧版修订、保存阅读顺序、重试失败任务，并发布经过 EPUBCheck 的 EPUB3 和 USB 用 AZW3。
+- 在 MinerU 解析期间强制终止唯一的专用 Celery 子进程。同一操作重新投递并完成全部 26 页，PostgreSQL 和 Redis 测试容器重启后仍可取回同一修订。
+- Chrome 浏览器验证上传、目录跳转、原文高亮、顺序修改、下载和刷新后的恢复。375、768、1024 和 1440 像素宽度下页面可操作，无横向溢出或页面脚本错误。
+
+[复现命令](OPERATIONS.md#本地工作台开发与验证)
