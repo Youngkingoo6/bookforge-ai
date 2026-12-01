@@ -1,6 +1,6 @@
 # 当前交接
 
-2026-12-01，北京时间。第一阶段已验收通过，包含 Kindle 的 USB 实机阅读验证。
+2026-12-01，北京时间。第一阶段与第二阶段验收通过，当前进入第三阶段本地工作台。
 
 ## 已完成
 
@@ -16,7 +16,7 @@
 
 ## 已知问题和下一步
 
-Kindle 交付采用本地转换和 USB 导入。后续阶段是转换核心开发。当前真实教材页以整页保真为主，扫描页图片内文字保持原排版，Marker 仅启用已验证的 CPU 备用路径。 [实测报告](docs/PHASE1_REPORT.md) · [验收](docs/ACCEPTANCE.md)
+转换核心已实现 BookIR 1.0、来源区域、解析候选、保真回退、按哈希恢复和 EPUBCheck 发布门槛，五项核心验收用例通过。本地工作台将提供上传、作业恢复、对照复核与下载。Kindle 交付采用本地转换和 USB 导入。扫描页图片内文字保持原排版，Marker 仅启用 CPU 备用路径。 [实测报告](docs/PHASE1_REPORT.md) · [验收](docs/ACCEPTANCE.md)
 
 ```bash
 cd /home/ubuntu/Work/bookforge-ai

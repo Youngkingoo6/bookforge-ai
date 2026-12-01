@@ -1,5 +1,20 @@
 # 运行与复现
 
+## 独立转换核心
+
+```bash
+uv venv --python 3.14.5 .venv-core
+uv pip sync --python .venv-core/bin/python requirements-core.lock
+.venv-core/bin/python -m bookforge input.pdf --workspace bookforge-data/example \
+  --rights '提供者有权处理此文档' --language zh-Hans --kindle \
+  --epubcheck .tools/epubcheck-5.4.0/epubcheck.jar
+.venv-core/bin/python -m unittest discover -s tests -p test_core.py -v
+```
+
+初次准备基准和 EPUBCheck 时执行下文的 `scripts/reproduce.sh`。核心验收需额外执行 `scripts/run_model_cpu.sh mineru` 生成基准解析结果。转换命令可接受 `--mineru`、`--marker`、`--paddleocr` 本地解析输出。处理目录保存原始 PDF、各版 BookIR、质量报告、EPUBCheck 证据和通过校验的导出。
+
+## 第一阶段基准
+
 在仓库根目录执行。阶段一以离线命令行运行，下载文件和环境位于仓库的 `.cache/`、`.tools/` 和 `.venv/`。
 
 ```bash

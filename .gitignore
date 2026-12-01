@@ -7,3 +7,8 @@ output/*
 output/pdf/*
 !output/pdf/benchmark.pdf
 !output/bookforge-phase1.epub
+.venv-core/
+.venv-workbench/
+node_modules/
+dist/
+bookforge-data/
