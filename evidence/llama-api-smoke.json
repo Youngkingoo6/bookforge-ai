@@ -1,0 +1,204 @@
+{
+  "date": "2026-12-01T19:31:03+08:00",
+  "base_url": "http://127.0.0.1:8080",
+  "endpoint": "/v1/chat/completions",
+  "health": {
+    "status": "ok"
+  },
+  "build": "b12359-b1b770d",
+  "model": "Qwen3.8-27B-Q4_K_M",
+  "source": "output/pdf/benchmark.pdf",
+  "source_regions_pdf_points": {
+    "scan_transcription": [
+      26,
+      35,
+      40,
+      580,
+      170
+    ],
+    "worksheet_formula_and_table": [
+      25,
+      50,
+      295,
+      560,
+      505
+    ],
+    "formula_only_retry": [
+      25,
+      54,
+      307,
+      154,
+      373
+    ]
+  },
+  "declared_modalities": {
+    "vision": true,
+    "video": true,
+    "audio": false
+  },
+  "total_slots": 1,
+  "cases": [
+    {
+      "case": "chinese_text",
+      "http_status": 200,
+      "wall_seconds": 0.231,
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 4,
+        "prompt_tokens": 30,
+        "total_tokens": 34,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 30,
+        "prompt_ms": 120.501,
+        "prompt_per_token_ms": 4.0167,
+        "prompt_per_second": 248.96058953867603,
+        "predicted_n": 4,
+        "predicted_ms": 96.058,
+        "predicted_per_token_ms": 32.019333333333336,
+        "predicted_per_second": 31.231131191571755
+      },
+      "expected": "本地推理通过",
+      "actual": "本地推理通过",
+      "exact_match": true
+    },
+    {
+      "case": "scan_transcription",
+      "http_status": 200,
+      "wall_seconds": 1.297,
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 25,
+        "prompt_tokens": 212,
+        "total_tokens": 237,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 212,
+        "prompt_ms": 565.106,
+        "prompt_per_token_ms": 2.6655943396226416,
+        "prompt_per_second": 375.150856653442,
+        "predicted_n": 25,
+        "predicted_ms": 725.621,
+        "predicted_per_token_ms": 30.23420833333333,
+        "predicted_per_second": 33.07511772674716
+      },
+      "expected": [
+        "Scanned observation sheet",
+        "A cart rolls five metres in two seconds.",
+        "Report the measured values before computing the result."
+      ],
+      "actual": [
+        "Scanned observation sheet",
+        "A cart rolls five metres in two seconds.",
+        "Report the measured values before computing the result."
+      ],
+      "exact_match": true
+    },
+    {
+      "case": "worksheet_formula_and_table",
+      "http_status": 200,
+      "wall_seconds": 2.849,
+      "finish_reason": "stop",
+      "usage": {
+        "completion_tokens": 62,
+        "prompt_tokens": 336,
+        "total_tokens": 398,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 336,
+        "prompt_ms": 956.187,
+        "prompt_per_token_ms": 2.845794642857143,
+        "prompt_per_second": 351.39569979512373,
+        "predicted_n": 62,
+        "predicted_ms": 1878.234,
+        "predicted_per_token_ms": 30.79072131147541,
+        "predicted_per_second": 32.47731645790674
+      },
+      "expected": {
+        "formula": "v=x/t",
+        "rows": [
+          [
+            "Trial",
+            "Distance",
+            "Time"
+          ],
+          [
+            "A",
+            "12 m",
+            "3 s"
+          ],
+          [
+            "B",
+            "15 m",
+            "5 s"
+          ]
+        ]
+      },
+      "actual": {
+        "formula": "V=x/t",
+        "rows": [
+          [
+            "Trial",
+            "Distance",
+            "Time"
+          ],
+          [
+            "A",
+            "12 m",
+            "3 s"
+          ],
+          [
+            "B",
+            "15 m",
+            "5 s"
+          ]
+        ]
+      },
+      "exact_match": false
+    },
+    {
+      "case": "formula_only_retry",
+      "http_status": 200,
+      "wall_seconds": 0.596,
+      "finish_reason": "stop",
+      "actual": "V=X/t",
+      "expected": "v=x/t",
+      "exact_match": false,
+      "usage": {
+        "completion_tokens": 4,
+        "prompt_tokens": 146,
+        "total_tokens": 150,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 146,
+        "prompt_ms": 489.197,
+        "prompt_per_token_ms": 3.350664383561644,
+        "prompt_per_second": 298.44827339497175,
+        "predicted_n": 4,
+        "predicted_ms": 101.838,
+        "predicted_per_token_ms": 33.946,
+        "predicted_per_second": 29.45855181759265
+      }
+    }
+  ],
+  "source_sha256": "9755f3ba43581ed64b86270d743ca85c4431c2ce95ee92847519ee17215edb34",
+  "post_test_health": {
+    "status": "ok"
+  }
+}

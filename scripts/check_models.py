@@ -1,5 +1,6 @@
 """Summarize fixture agreement in Marker and MinerU model outputs."""
 
+import argparse
 from collections import Counter
 from hashlib import sha256
 from html.parser import HTMLParser
@@ -90,11 +91,13 @@ def mineru_output(path):
 
 
 def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--mineru", type=Path, default=Path(".cache/mineru-result.zip"))
+    args = cli.parse_args()
     truth = json.loads(Path("output/ground-truth.json").read_text(encoding="utf-8"))
     marker = Path(".cache/marker-result/benchmark/benchmark.json")
-    mineru = Path(".cache/mineru-result.zip")
     report = {"marker": result(marker_output(marker), truth),
-              "mineru": result(mineru_output(mineru), truth)}
+              "mineru": result(mineru_output(args.mineru), truth)}
     report["marker"]["raw_output_sha256"] = sha256(marker.read_bytes()).hexdigest()
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

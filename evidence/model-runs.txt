@@ -38,3 +38,11 @@ MinerU 4.2.3 GPU autodetection only, terminated before model sessions
 Marker 2.2.1 Surya 0.24.0 default settings, package source inspection
     VLLM_DOCKER_IMAGE: str = "vllm/vllm-openai:v0.25.1"
     VLLM_DTYPE: str = "bfloat16"
+
+CPU retest on corrected PDF (identical fixture comparisons)
+7c1e24199afef8a63e114bde8bca01c9dfcd92a8f44a9d11c8d94bc0e22257a1  output/pdf/benchmark.pdf
+wall_seconds=11.91 peak_rss_kib=1011140 exit=0
+2026-12-01 19:34:55.414 +08:00 | INFO     | mineru.model.runtime.device_state:resolve_runtime_device:68 - Runtime device selected: backend=onnx, mode=cpu, reason=configured_cpu
+2026-12-01 19:35:47.946 +08:00 | INFO     | mineru.backend.analyze:_log_infer_performance:26 - model_list infer finished, file_suffix=pdf, pages=26, cost=52.124628s, speed=0.499 page/s
+Parsed 1 input(s).
+wall_seconds=53.71 peak_rss_kib=4621308 exit=0

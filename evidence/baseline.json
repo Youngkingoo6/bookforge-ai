@@ -1,5 +1,5 @@
 {
-  "source_sha256": "9755f3ba43581ed64b86270d743ca85c4431c2ce95ee92847519ee17215edb34",
+  "source_sha256": "7c1e24199afef8a63e114bde8bca01c9dfcd92a8f44a9d11c8d94bc0e22257a1",
   "source_pages": 26,
   "textbook_pages": 24,
   "bookmark_count": 9,
@@ -54,9 +54,9 @@
   ],
   "scan_text_layer_chars": 0,
   "full_page_fallbacks": 25,
-  "epub_bytes": 7779457,
-  "extraction_s": 0.8811,
-  "assembly_and_write_s": 1.3457,
-  "total_s": 2.2278,
-  "peak_rss_kib": 121368
+  "epub_bytes": 7779436,
+  "extraction_s": 0.8631,
+  "assembly_and_write_s": 1.3425,
+  "total_s": 2.2066,
+  "peak_rss_kib": 121828
 }

@@ -1,5 +1,7 @@
 {
   "openstax_pages_text_exact_and_body_pixels_equal": 24,
+  "pdf_bookmarks_exact": 9,
+  "epub_bookmarks_exact": 9,
   "source_page_links": 26,
   "full_page_images_verified": 25,
   "calibre_roundtrip": {
@@ -11,6 +13,6 @@
       "svg": 1,
       "png": 2
     },
-    "ncx_entries": 9
+    "ncx_entries_with_matching_labels_and_targets": 9
   }
 }

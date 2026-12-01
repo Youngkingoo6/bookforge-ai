@@ -1,0 +1,12 @@
+All 26 pages match the previous PDF: native text and 144 DPI RGB pixels.
+Prior PDF SHA-256: 9755f3ba43581ed64b86270d743ca85c4431c2ce95ee92847519ee17215edb34
+Corrected PDF SHA-256: 7c1e24199afef8a63e114bde8bca01c9dfcd92a8f44a9d11c8d94bc0e22257a1
+Page 1: 'Chapter\u20ac1.\u20acUnits and Measurement' -> 'Chapter\xa01.\xa0Units and Measurement'
+Page 2: '1.1.\u20acThe Scope and Scale of Physics*' -> '1.1.\xa0The Scope and Scale of Physics*'
+Page 8: '1.2.\u20acUnits and Standards*' -> '1.2.\xa0Units and Standards*'
+Page 14: '1.3.\u20acUnit Conversion*' -> '1.3.\xa0Unit Conversion*'
+Page 16: '1.4.\u20acDimensional Analysis*' -> '1.4.\xa0Dimensional Analysis*'
+Page 17: 'Chapter\u20ac2.\u20acVectors' -> 'Chapter\xa02.\xa0Vectors'
+Page 18: '2.1.\u20acScalars and Vectors*' -> '2.1.\xa0Scalars and Vectors*'
+Page 25: 'Controlled mechanics worksheet' -> 'Controlled mechanics worksheet'
+Page 26: 'Scanned observation sheet' -> 'Scanned observation sheet'

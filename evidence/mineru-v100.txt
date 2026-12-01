@@ -1,0 +1,70 @@
+Corrected benchmark SHA-256:
+7c1e24199afef8a63e114bde8bca01c9dfcd92a8f44a9d11c8d94bc0e22257a1  output/pdf/benchmark.pdf
+MinerU and ONNX Runtime versions:
+mineru==4.2.3
+onnxruntime==1.32.0
+onnxruntime-ep-webgpu==0.6.0
+NVIDIA driver:
+name, compute_cap, driver_version
+Tesla V100-SXM2-16GB, 7.0, 580.178.04
+CUDA container base reference: nvidia/cuda@sha256:29e5e3425e2e0f5a4e97c9fb4695ba4887cd78210a43cf94c3bcafc6ab01c5e6
+
+Run 1: single-GPU container validation
+0, Tesla V100-SXM2-16GB, 00000000:01:00.0, 16384 MiB, 16138 MiB
+(VulkanDevice(kind='discrete', kind_source='vulkan', unified_memory=None, vendor_id=4318, device_id=7601, name='Tesla V100-SXM2-16GB', index=0, dedicated_memory_bytes=None, memory_error=None, luid=None),)
+2026-12-01 11:38:26.818 +00:00 | INFO     | mineru.model.runtime.device_state:resolve_runtime_device:68 - Runtime device selected: backend=onnx, mode=gpu, reason=configured_gpu
+2026-12-01 11:38:26.942 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_det, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.111
+2026-12-01 11:38:27.010 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_rec, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.040
+2026-12-01 11:38:27.412 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=layout, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.396
+2026-12-01 11:38:31.289 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_det, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.018
+2026-12-01 11:38:31.356 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_rec, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.040
+2026-12-01 11:38:32.057 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=mfr, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.627
+2026-12-01 11:39:10.421 +00:00 | INFO     | mineru.model.runtime.onnx:table_ort_session:285 - Table ONNX ready: model=PP-LCNet_x1_0_table_cls.onnx, requested=cpu, providers=['CPUExecutionProvider'], init_s=0.006, pid=15
+2026-12-01 11:39:10.483 +00:00 | INFO     | mineru.model.runtime.onnx:table_ort_session:285 - Table ONNX ready: model=slanet-plus.onnx, requested=cpu, providers=['CPUExecutionProvider'], init_s=0.048, pid=15
+2026-12-01 11:39:10.573 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=unet, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.021
+2026-12-01 11:39:14.489 +00:00 | INFO     | mineru.backend.analyze:_log_infer_performance:26 - model_list infer finished, file_suffix=pdf, pages=26, cost=47.038081s, speed=0.553 page/s
+Parsed 1 input(s).
+wall_seconds=49.50 exit=0
+GPU 0 baseline=7 MiB peak=3331 MiB change=3324 MiB sampled_max_util=95%
+GPU 1 baseline=7 MiB peak=7 MiB change=0 MiB sampled_max_util=0%
+Scored fixture report is identical to the prior CPU observation report.
+
+Run 2: scripts/run_mineru_v100.sh 0
+0, Tesla V100-SXM2-16GB, 00000000:01:00.0, 16384 MiB, 16137 MiB
+(VulkanDevice(kind='discrete', kind_source='vulkan', unified_memory=None, vendor_id=4318, device_id=7601, name='Tesla V100-SXM2-16GB', index=0, dedicated_memory_bytes=None, memory_error=None, luid=None),)
+2026-12-01 11:39:25.384 +00:00 | INFO     | mineru.model.runtime.device_state:resolve_runtime_device:68 - Runtime device selected: backend=onnx, mode=gpu, reason=configured_gpu
+2026-12-01 11:39:25.479 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_det, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.082
+2026-12-01 11:39:25.552 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_rec, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.046
+2026-12-01 11:39:26.016 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=layout, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.458
+2026-12-01 11:39:29.877 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_det, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.018
+2026-12-01 11:39:29.938 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_rec, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.035
+2026-12-01 11:39:30.636 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=mfr, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.622
+2026-12-01 11:40:08.547 +00:00 | INFO     | mineru.model.runtime.onnx:table_ort_session:285 - Table ONNX ready: model=PP-LCNet_x1_0_table_cls.onnx, requested=cpu, providers=['CPUExecutionProvider'], init_s=0.006, pid=15
+2026-12-01 11:40:08.616 +00:00 | INFO     | mineru.model.runtime.onnx:table_ort_session:285 - Table ONNX ready: model=slanet-plus.onnx, requested=cpu, providers=['CPUExecutionProvider'], init_s=0.055, pid=15
+2026-12-01 11:40:08.703 +00:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=unet, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'], gpu=WebGPUDevice(kind='unknown', kind_source='unknown', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=None, dedicated_memory_bytes=None), metacommands=None, init_s=0.019
+2026-12-01 11:40:12.608 +00:00 | INFO     | mineru.backend.analyze:_log_infer_performance:26 - model_list infer finished, file_suffix=pdf, pages=26, cost=46.550991s, speed=0.559 page/s
+Parsed 1 input(s).
+wall_seconds=48.98 exit=0
+GPU 0 baseline=8 MiB peak=3332 MiB change=3324 MiB sampled_max_util=95%
+GPU 1 baseline=7 MiB peak=7 MiB change=0 MiB sampled_max_util=0%
+Scored fixture report is identical to the prior CPU observation report.
+
+Reproduction run loader libraries and headless ICD SHA-256:
+67f471213576d225d38347a0b6d2a08a231980685301ff6461bd74d3994e5027  libs/libGL.so.1
+16fc8a37eea9210dc83c57eeff5aedc10ab4c6673f2f97e8bb6ee103df657b40  libs/libGLX.so.0
+ca01a91104c8887b3d8e59499b58cbb8f604cc285666b50d9ec888eb0c915182  libs/libGLdispatch.so.0
+edd2ddf6e00a81c40b8645f7dbb6d6603c6a0a78d583bdbe7491d8a84de6e3b6  libs/libX11.so.6
+8040da3f8516c1acfe39f04ff022480cdb273705ba5e7a4ca70bbdb1527cd67a  libs/libXau.so.6
+667d97d6da16016400ab10de9f83ef4ab209ceb6adf68ff9650225ec13e723b0  libs/libXdmcp.so.6
+2907e6a996465de5b32a0dd10534d4416b87f1dee5670aaa7b19301a1fc93f44  libs/libXext.so.6
+e86cd4f0019f42c2ba5e60602e0edc8694d2948377d98c3654d0f6bddb5254bb  libs/libbsd.so.0
+00f593fe192f2851b8ce23b25cec2488d769beb5a8f63e8c9e563071e1075153  libs/libffi.so.8
+448d9d271e77a7f6c4d057336df40c34b02c794f551caf8fa03b5122f25e601b  libs/libglib-2.0.so.0
+2bf396b14b469ca2eed46a785b3bc0bd1fd979261c6bf505bc4debdcd0a6870a  libs/libgobject-2.0.so.0
+135f3c8f006d2fe5e68e51281c7974cb991a03de3bfb3593d68d174dfcf854d1  libs/libgomp.so.1
+c81de0bdf525f2ee0c9b4f069946a4a4ebac8eade50a11d1fb4f147c75ff36f0  libs/libgthread-2.0.so.0
+423e18586b6ea740f4465afd64f7a9a4cb7264ed979c8e7256f9085af5345fef  libs/libmd.so.0
+6075a70c30fd7216b9214ae50f2def0ce835092b034088ed9bd64c6a376c740f  libs/libpcre2-8.so.0
+e833b010f814b72c6aca0300c8b5f19b6106ffa06c24ddc95a293970c7d6058e  libs/libvulkan.so.1
+7958a0136b121bdc4c708968569ad152a9ed208ab026e2537b1005dde64ca440  libs/libxcb.so.1
+f61e48a4ba3c27906ec886259489e03142c0561ed604016a93703b053d47f36d  nvidia-icd.json

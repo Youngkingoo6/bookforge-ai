@@ -22,4 +22,4 @@ Creating KF8 output
 	Creating indices...
 AZW3 output written to /home/ubuntu/Work/bookforge-ai/output/bookforge-phase1.azw3
 Output saved to   /home/ubuntu/Work/bookforge-ai/output/bookforge-phase1.azw3
-wall_seconds=0.35 peak_rss_kib=147276 exit=0
+wall_seconds=0.34 peak_rss_kib=149068 exit=0

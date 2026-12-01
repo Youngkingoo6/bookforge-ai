@@ -113,6 +113,10 @@ def main():
         toc.extend([[1, "Controlled mechanics worksheet", 25],
                     [1, "Scanned observation sheet", 26]])
         benchmark.set_toc(toc)
+        # Write explicit Unicode strings so PDFDocEncoding cannot reinterpret NBSP as €.
+        for xref, (_, title, _) in zip(benchmark.get_outline_xrefs(), toc, strict=True):
+            encoded = title.encode("utf-16-be").hex()
+            benchmark.xref_set_key(xref, "Title", f"<FEFF{encoded}>")
         benchmark.set_metadata({"title": "BookForge Phase 1 benchmark",
                                 "author": "Samuel J. Ling; Jeff Sanny; William Moebs; BookForge",
                                 "subject": "OpenStax University Physics Volume 1 excerpt and controlled fixtures"})
