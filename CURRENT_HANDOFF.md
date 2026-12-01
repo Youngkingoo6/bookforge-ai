@@ -1,6 +1,6 @@
 # 当前交接
 
-2026-12-01，北京时间。第一至第三阶段均已验收通过，第四阶段的部署和自动化验收已完成。
+2026-12-01，北京时间。BookForge AI 的技术可行性、转换核心、本地工作台和本地部署四个阶段均已验收通过。
 
 ## 已完成
 
@@ -16,10 +16,11 @@
 - 转换核心已覆盖来源索引、阅读顺序、可核对的保真回退、不可变修订以及经 EPUBCheck 校验的出版流程。工作台已验证 PDF 上传、原文与区域复核、调整顺序和导出，以及 Celery 中断恢复。 [工作台实测](evidence/workbench-validation.json)
 - 本机 Compose 工作台地址为 [127.0.0.1:18088](http://127.0.0.1:18088/)。网关独立运行，PostgreSQL、Redis、API 和 Celery 位于内部网络。MinerU 使用缓存权重在 CPU 上运行。
 - 部署版工作进程被强制终止后恢复了同一作业，返回 26 页。全部服务重启后，同一修订与原 AZW3 仍可下载。基准导出的 EPUBCheck 为零错误、零警告。 [部署实测](evidence/deployment-validation.json)
+- 部署版 AZW3 已通过 USB 复制到 Kindle，读回 SHA-256 与发布清单一致。用户实机确认目录跳转、练习页字号重排与图表公式，以及扫描页可读性均通过。 [实机记录](evidence/kindle-usb.md#第四阶段部署版样书)
 
-## 已知问题和下一步
+## 已知限制和复现
 
-第四阶段的 [部署版 AZW3](output/workbench-release/BookForge-Workbench-Acceptance.azw3) 已通过 USB 复制到 Kindle 并读回核对 SHA-256。设备已安全卸载，待确认实机阅读结果。部署基准有 22 页采用整页图保真，图片内文字字号保持原有版式。标注有来源的回退原因见 [质量报告](output/workbench-release/quality.json)。实机收到确认后，将型号、固件和各项实际结果写入证据，再关闭项目验收。 [验收](docs/ACCEPTANCE.md) · [复验步骤](docs/OPERATIONS.md#kindle-人工验收)
+部署基准有 22 页采用整页图保真，图片内文字字号保持原有版式。每项回退的位置和原因记录在质量报告中。 [质量报告](output/workbench-release/quality.json) · [验收](docs/ACCEPTANCE.md) · [复验步骤](docs/OPERATIONS.md#kindle-人工验收)
 
 ```bash
 cd /home/ubuntu/Work/bookforge-ai

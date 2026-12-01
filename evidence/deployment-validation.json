@@ -68,7 +68,15 @@
     ],
     "browserErrors": []
   },
-  "kindle_usb_physical": "pending on-device reading check for the deployment release",
+  "kindle_usb_physical": {
+    "status": "passed",
+    "date_asia_shanghai": "2026-12-01",
+    "verification": "user-confirmed on-device reading",
+    "chapter_2_navigation": "passed",
+    "worksheet_reflow_and_illustrations": "passed",
+    "scanned_sheet_readability": "passed",
+    "evidence": "kindle-usb.md"
+  },
   "kindle_usb_transfer": {
     "date_asia_shanghai": "2026-12-01",
     "path_on_device": "documents/BookForge-Workbench-Acceptance.azw3",
