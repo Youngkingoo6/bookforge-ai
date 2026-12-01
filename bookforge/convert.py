@@ -19,7 +19,7 @@ from .epub import write_epub
 from .extract import _fallback, build_book, digest_file, inspect_pdf
 from .ir import Book
 
-EXTRACTOR_VERSION = "2"
+EXTRACTOR_VERSION = "3"
 EXPORTER_VERSION = "1"
 
 

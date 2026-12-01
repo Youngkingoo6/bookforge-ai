@@ -62,10 +62,12 @@ def _overlap(a, b):
 def _reading_order(parts):
     """Use top-down order in a column and left-to-right order across clear columns."""
     by_y = sorted(parts, key=lambda part: (part[0].y0, part[0].x0))
-    pairs = [(left, right) for index, (a, _) in enumerate(by_y) for b, _ in by_y[index + 1:]
+    native = [rect for rect, block in by_y if block["kind"] == "text"]
+    pairs = [(left, right) for index, a in enumerate(native) for b in native[index + 1:]
              if min(a.y1, b.y1) - max(a.y0, b.y0) > 3
              for left, right in [sorted((a, b), key=lambda rect: rect.x0)] if right.x0 - left.x1 > 8]
-    if not pairs:
+    # A single pair of side-by-side text lines is a row, not evidence of two columns.
+    if min(len({round(pair[side].y0) for pair in pairs}) for side in (0, 1)) < 2:
         return by_y
     low = max(left.x1 for left, _ in pairs)
     high = min(right.x0 for _, right in pairs)
@@ -135,7 +137,9 @@ def _tables(page, drawings, texts):
                     for line, *_ in texts if _overlap(line, rect)]
         if not assigned:
             continue
-        exact_grid = all_cells and all(bounds is not None for bounds in all_cells) and all(n == 1 for n in assigned)
+        exact_grid = (all_cells and all(bounds is not None for bounds in all_cells)
+                      and all(n == 1 for n in assigned)
+                      and not any(superscript and _overlap(line, rect) for line, _, _, _, superscript in texts))
         if exact_grid and all(all(isinstance(cell, str) for cell in row) for row in cells):
             # Verify the independently recovered cells include every native character in the region.
             printed = sorted("".join(value.split()) for line, value, *_ in texts if rect.contains(line))
@@ -154,7 +158,13 @@ def _safe_regions(page, texts, proposed, tables):
         if proposal.kind not in ("formula", "table"):
             continue
         rect = _padded(pdf.Rect(proposal.source.bbox), page)
-        if any(_overlap(rect, current) for current, _ in regions):
+        overlapping = [i for i, (current, _) in enumerate(regions) if _overlap(rect, current)]
+        if overlapping:
+            if proposal.kind == "formula":
+                for index in overlapping:
+                    current, (kind, cells, _) = regions[index]
+                    if kind == "table" and cells is not None:
+                        regions[index] = (current, ("table", None, "table_contains_unverified_formula"))
             continue
         # Expand only across associated native glyphs so the remaining text never cuts a line.
         for line, *_ in texts:
@@ -228,14 +238,18 @@ def _page_blocks(page, assets, proposals, headings):
         return _fallback(page, assets, "reading_order_is_uncertain")
     grouped = []
     previous_group = None
-    for _, block in ordered:
+    previous_rect = None
+    for rect, block in ordered:
         group = block.pop("group", None)
-        if group is not None and group == previous_group:
+        if (group is not None and group == previous_group and previous_rect is not None
+                and rect.y0 > previous_rect.y0 + 2
+                and min(rect.x1, previous_rect.x1) > max(rect.x0, previous_rect.x0)):
             grouped[-1]["sources"].extend(block["sources"])
             grouped[-1]["text"] += "\n" + block["text"]
         else:
             grouped.append(block)
         previous_group = group
+        previous_rect = rect
     return [Block(id=f"p{page.number + 1}-{i}", **block) for i, block in enumerate(grouped, 1)]
 
 

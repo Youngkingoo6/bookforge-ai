@@ -10,6 +10,7 @@ Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Region = tuple[float, float, float, float]
 PageNumber = Annotated[int, Field(ge=1)]
 Media = Literal["image/png", "image/jpeg", "image/svg+xml"]
+BlockId = Annotated[str, StringConstraints(pattern=r"^p[1-9][0-9]*-[1-9][0-9]*$")]
 
 
 class SourceRef(BaseModel):
@@ -39,7 +40,7 @@ class Asset(BaseModel):
 
 
 class Block(BaseModel):
-    id: str
+    id: BlockId
     kind: Literal["text", "heading", "image", "vector", "table", "formula", "page"]
     sources: Annotated[list[SourceRef], Field(min_length=1)]
     text: str | None = None
@@ -85,7 +86,7 @@ class OutlineEntry(BaseModel):
     title: str
     source: SourceRef
     level: Annotated[int, Field(ge=1)]
-    target: str
+    target: BlockId
 
 
 class Book(BaseModel):

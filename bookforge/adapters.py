@@ -14,7 +14,10 @@ REGION_TYPES = {"equation": "formula", "formula": "formula", "inf_formula": "for
 def read_document(path: Path, engine: str):
     if engine == "mineru" and path.suffix.lower() == ".zip":
         with ZipFile(path) as archive:
-            with archive.open("structured_content.json") as source:
+            member = archive.getinfo("structured_content.json")
+            if member.file_size > 128 * 1024 * 1024:
+                raise ValueError("MinerU structured content exceeds 128 MiB")
+            with archive.open(member) as source:
                 return json.load(source)
     with path.open(encoding="utf-8") as source:
         return json.load(source)

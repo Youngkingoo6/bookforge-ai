@@ -107,7 +107,10 @@ class CoreAcceptance(unittest.TestCase):
             self.assertEqual(len(book.outline), 9)
             self.assertEqual(book.outline[0].title, "Chapter\u00a01.\u00a0Units and Measurement")
             worksheet = book.pages[24].blocks
-            self.assertIn("速度等于位移除以时间。", [block.text for block in worksheet])
+            self.assertEqual([block.text for block in worksheet if block.text], [
+                "Controlled mechanics worksheet", "Measure the distance before estimating velocity.",
+                "Record the time after measuring the distance.", "速度等于位移除以时间。",
+            ])
             self.assertTrue(any(b.kind == "vector" and b.asset.method == "vector" for b in worksheet))
             self.assertTrue(any(b.kind == "image" and b.asset.method == "original" for b in worksheet))
             self.assertTrue(any(b.kind == "formula" and b.asset.method == "render" for b in worksheet))
