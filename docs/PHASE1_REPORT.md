@@ -57,7 +57,7 @@ GPU 基础设施通过。初测期间 Qwen 占用两张卡，随后经用户授�
 
 ## Kindle
 
-EPUBCheck 5.4.0 为零错误、零警告。Calibre 成功生成 AZW3，经 AZW3 → EPUB 回读后保留 9 条目录、4 段受控原文、9 个表格单元格、原图、SVG、两个 PNG 局部回退和 25 张整页图。Linux 下另用 Chrome 检查了受控 XHTML。目标 Kindle 已通过 USB 导入后的阅读验证。Send to Kindle 的 EPUB 云端转换尚未实测。 [EPUBCheck 日志](../evidence/epubcheck.txt) · [往返证据](../evidence/delivery.json) · [实机记录](../evidence/kindle-usb.md)
+EPUBCheck 5.4.0 为零错误、零警告。Calibre 成功生成 AZW3，经 AZW3 → EPUB 回读后保留 9 条目录、4 段受控原文、9 个表格单元格、原图、SVG、两个 PNG 局部回退和 25 张整页图。Linux 下另用 Chrome 检查了受控 XHTML。目标 Kindle 已通过本地转换与 USB 导入的阅读验证。 [EPUBCheck 日志](../evidence/epubcheck.txt) · [往返证据](../evidence/delivery.json) · [实机记录](../evidence/kindle-usb.md)
 
 ## 选型
 

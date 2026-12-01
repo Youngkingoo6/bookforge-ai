@@ -30,12 +30,9 @@ docker run --rm --network none --gpus "device=$gpu" \
 
 ## Kindle 人工验收
 
-1. 经个人 Send to Kindle 上传 `output/bookforge-phase1.epub`。文件 SHA-256 见 [样本校验值](../evidence/sample-sha256.txt)。等待送达后在目标实机打开，并记录型号和固件版本。
+1. 在本机运行 `scripts/reproduce.sh` 生成经 EPUBCheck 校验的 EPUB3 和本地转换的 AZW3。通过 USB 把 `output/bookforge-phase1.azw3` 复制到 Kindle 的 `documents` 目录，核对文件 SHA-256 后安全弹出设备。在 Kindle 图书馆打开样本，记录型号和固件。 [样本校验值](../evidence/sample-sha256.txt)
 2. 检查 9 条目录标题和跳转。用目录定位 **Controlled mechanics worksheet**（源 PDF 第 25 页），核对中文、折线图、表格 9 个单元格、分式和合并表截图。调大字号确认正文能重排。
-3. 检查 **Scanned observation sheet**（源 PDF 第 26 页）和一张教材整页图，确认页图无裁切，放大后文字可辨认。回传发送与打开是否成功、各项通过或失败，失败项附标题和截图。
-4. 如果有 Windows 或 macOS 的 Kindle Previewer，可额外记录 Previewer 版本、转换结果和警告。如需验证 USB 路径，可用生成的 AZW3 检查同样的项目。 [Calibre 往返证据](../evidence/delivery.json)
-
-[Kindle Previewer 官方帮助](https://kdp.amazon.com/en_US/help/topic/G202131170) · [Send to Kindle 官方说明](https://www.amazon.com/sendtokindle)
+3. 检查 **Scanned observation sheet**（源 PDF 第 26 页）和一张教材整页图，确认页面完整且文字可辨认。扫描页的字号保持原样。记录导入、打开及各项通过或失败，失败项附标题和截图。 [Calibre 往返证据](../evidence/delivery.json)
 
 ## CPU 模型试跑
 

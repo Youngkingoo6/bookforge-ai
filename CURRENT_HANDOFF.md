@@ -16,8 +16,7 @@
 
 ## 已知问题和下一步
 
-1. Send to Kindle 的 EPUB 云端转换尚未实测。 [目标设备验收步骤](docs/OPERATIONS.md#kindle-人工验收)
-2. 转换核心是后续阶段。当前真实教材页以整页保真为主，扫描页图片内文字保持原排版，Marker 仅启用已验证的 CPU 备用路径。 [实测报告](docs/PHASE1_REPORT.md) · [验收](docs/ACCEPTANCE.md)
+Kindle 交付采用本地转换和 USB 导入。后续阶段是转换核心开发。当前真实教材页以整页保真为主，扫描页图片内文字保持原排版，Marker 仅启用已验证的 CPU 备用路径。 [实测报告](docs/PHASE1_REPORT.md) · [验收](docs/ACCEPTANCE.md)
 
 ```bash
 cd /home/ubuntu/Work/bookforge-ai
