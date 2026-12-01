@@ -19,7 +19,7 @@
 
 ## 已知问题和下一步
 
-第四阶段待用 [部署版 AZW3](output/workbench-release/BookForge-Workbench-Acceptance.azw3) 完成 Kindle USB 实机检查。部署基准有 22 页采用整页图保真，图片内文字字号保持原有版式。标注有来源的回退原因见 [质量报告](output/workbench-release/quality.json)。实机收到确认后，将型号、固件、样本哈希和各项实际结果写入证据，再关闭项目验收。 [验收](docs/ACCEPTANCE.md) · [复验步骤](docs/OPERATIONS.md#kindle-人工验收)
+第四阶段的 [部署版 AZW3](output/workbench-release/BookForge-Workbench-Acceptance.azw3) 已通过 USB 复制到 Kindle 并读回核对 SHA-256。设备已安全卸载，待确认实机阅读结果。部署基准有 22 页采用整页图保真，图片内文字字号保持原有版式。标注有来源的回退原因见 [质量报告](output/workbench-release/quality.json)。实机收到确认后，将型号、固件和各项实际结果写入证据，再关闭项目验收。 [验收](docs/ACCEPTANCE.md) · [复验步骤](docs/OPERATIONS.md#kindle-人工验收)
 
 ```bash
 cd /home/ubuntu/Work/bookforge-ai

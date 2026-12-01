@@ -68,7 +68,14 @@
     ],
     "browserErrors": []
   },
-  "kindle_usb_physical": "pending for the deployment release",
+  "kindle_usb_physical": "pending on-device reading check for the deployment release",
+  "kindle_usb_transfer": {
+    "date_asia_shanghai": "2026-12-01",
+    "path_on_device": "documents/BookForge-Workbench-Acceptance.azw3",
+    "readback_sha256": "992f2f331020fb3ff2b7b1c836ba8fc866787c08147243fce955775c1e6b9218",
+    "bytes": 10683148,
+    "safely_unmounted": true
+  },
   "final_image_release": {
     "job": "ec16e6e7-6688-4abe-a3f7-fb7dbb8d05a3",
     "revision": "1c6b60034ef3926a2be671ceef3744919f76217077e4aa6e39f06eb7583c4975",
