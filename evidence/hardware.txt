@@ -1,0 +1,25 @@
+Ubuntu 24.04.5 LTS
+CPU(s):                                  32
+Model name:                              AMD Ryzen 9 9950X 16-Core Processor
+               total        used        free      shared  buff/cache   available
+Mem:            60Gi        34Gi       2.8Gi       598Mi        23Gi        25Gi
+Swap:             0B          0B          0B
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Tue_May_27_02:21:03_PDT_2025
+Cuda compilation tools, release 12.9, V12.9.86
+Build cuda_12.9.r12.9/compiler.36037853_0
+NVIDIA Container Toolkit CLI version 1.20.2
+commit: adbd28c39b60f8eb7e03115b5ac61e58703f0ce7
+Docker Compose version 2.40.3+ds1-0ubuntu1~24.04.1
+index, name, compute_cap, driver_version, memory.total [MiB], memory.free [MiB]
+0, Tesla V100-SXM2-16GB, 7.0, 580.178.04, 16384 MiB, 607 MiB
+1, Tesla V100-SXM2-16GB, 7.0, 580.178.04, 16384 MiB, 803 MiB
+index, name, compute_cap, memory.free [MiB]
+0, Tesla V100-SXM2-16GB, 7.0, 607 MiB
+1, Tesla V100-SXM2-16GB, 7.0, 803 MiB
+nvcc warning : Support for offline compilation for architectures prior to '<compute/sm/lto>_75' will be removed in a future release (Use -Wno-deprecated-gpu-targets to suppress warning).
+Docker sm_70 compute, host GPU 0:
+Tesla V100-SXM2-16GB sm_70 kernel result=70
+Docker sm_70 compute, host GPU 1:
+Tesla V100-SXM2-16GB sm_70 kernel result=70

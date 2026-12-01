@@ -1,0 +1,20 @@
+[
+  {
+    "extraction_s": 0.9165,
+    "assembly_and_write_s": 1.37,
+    "total_s": 2.2877,
+    "peak_rss_kib": 120836
+  },
+  {
+    "extraction_s": 0.873,
+    "assembly_and_write_s": 1.3575,
+    "total_s": 2.2315,
+    "peak_rss_kib": 122188
+  },
+  {
+    "extraction_s": 0.8648,
+    "assembly_and_write_s": 1.3484,
+    "total_s": 2.2143,
+    "peak_rss_kib": 120956
+  }
+]

@@ -1,0 +1,16 @@
+{
+  "openstax_pages_text_exact_and_body_pixels_equal": 24,
+  "source_page_links": 26,
+  "full_page_images_verified": 25,
+  "calibre_roundtrip": {
+    "cells_exact": 9,
+    "worksheet_text_lines_exact": 4,
+    "full_page_images_present": 25,
+    "worksheet_image_types": {
+      "jpeg": 1,
+      "svg": 1,
+      "png": 2
+    },
+    "ncx_entries": 9
+  }
+}

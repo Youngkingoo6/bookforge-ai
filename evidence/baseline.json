@@ -1,0 +1,62 @@
+{
+  "source_sha256": "9755f3ba43581ed64b86270d743ca85c4431c2ce95ee92847519ee17215edb34",
+  "source_pages": 26,
+  "textbook_pages": 24,
+  "bookmark_count": 9,
+  "epub_nav_entries": 9,
+  "raw_blocks": {
+    "text": 416,
+    "image": 35,
+    "vector_path": 147,
+    "table_candidate": 6
+  },
+  "original_image_files": 19,
+  "worksheet_checks": [
+    {
+      "kind": "section",
+      "exact_text": true
+    },
+    {
+      "kind": "text",
+      "exact_text": true
+    },
+    {
+      "kind": "text",
+      "exact_text": true
+    },
+    {
+      "kind": "text",
+      "exact_text": true
+    },
+    {
+      "kind": "image",
+      "byte_exact": true
+    },
+    {
+      "kind": "vector",
+      "paths": 2
+    },
+    {
+      "kind": "formula",
+      "fallback": "images/worksheet-formula.png"
+    },
+    {
+      "kind": "table",
+      "candidates": 1,
+      "exact_cells": 9
+    },
+    {
+      "kind": "table",
+      "candidates": 1,
+      "detected_merged_cell_gaps": 1,
+      "fallback": "images/worksheet-table.png"
+    }
+  ],
+  "scan_text_layer_chars": 0,
+  "full_page_fallbacks": 25,
+  "epub_bytes": 7779457,
+  "extraction_s": 0.8811,
+  "assembly_and_write_s": 1.3457,
+  "total_s": 2.2278,
+  "peak_rss_kib": 121368
+}

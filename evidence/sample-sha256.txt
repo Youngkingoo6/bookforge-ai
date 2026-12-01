@@ -1,0 +1,3 @@
+9755f3ba43581ed64b86270d743ca85c4431c2ce95ee92847519ee17215edb34  output/pdf/benchmark.pdf
+d661ebdf131b8e6d3a1e918876cc549ecb2c0eae4a85a73e0d71693e22cf6151  output/bookforge-phase1.epub
+a61558a7eb5d05cb93c1159f01819ebf0e92455067ae6d17923ab94287598f30  output/bookforge-phase1.azw3

@@ -1,0 +1,72 @@
+{
+  "marker": {
+    "pages": 26,
+    "all_block_types": {
+      "PageHeader": 48,
+      "SectionHeader": 47,
+      "Text": 143,
+      "ListGroup": 14,
+      "PageFooter": 25,
+      "Caption": 8,
+      "Table": 12,
+      "TableGroup": 3,
+      "Equation": 7
+    },
+    "worksheet_block_types": {
+      "SectionHeader": 2,
+      "Text": 4,
+      "Table": 2
+    },
+    "worksheet_image_regions": [],
+    "worksheet_text_found_exact": 4,
+    "worksheet_text_expected": 4,
+    "scan_text_found_exact": 3,
+    "scan_text_expected": 3,
+    "simple_table_cells_exact": 9,
+    "merged_table_header_retained": false,
+    "worksheet_formula_matches": false,
+    "worksheet_formula_candidates": [
+      "<p>v = x</p>"
+    ],
+    "raw_output_sha256": "24b3bd12d4d36af5ea9a09b988cca498f441bcad91615cc17512662de17e5fe0"
+  },
+  "mineru": {
+    "pages": 26,
+    "all_block_types": {
+      "header": 24,
+      "page_number": 24,
+      "doc_title": 1,
+      "image": 37,
+      "table": 8,
+      "paragraph_title": 40,
+      "text": 162,
+      "footer": 36,
+      "equation": 19
+    },
+    "worksheet_block_types": {
+      "paragraph_title": 1,
+      "text": 3,
+      "image": 1,
+      "equation": 1,
+      "table": 2
+    },
+    "worksheet_image_regions": [
+      [
+        0.531,
+        0.227,
+        0.842,
+        0.343
+      ]
+    ],
+    "worksheet_text_found_exact": 4,
+    "worksheet_text_expected": 4,
+    "scan_text_found_exact": 3,
+    "scan_text_expected": 3,
+    "simple_table_cells_exact": 9,
+    "merged_table_header_retained": true,
+    "worksheet_formula_matches": true,
+    "worksheet_formula_candidates": [
+      "v = \\frac { x } { t }"
+    ]
+  }
+}

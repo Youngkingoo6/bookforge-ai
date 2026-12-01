@@ -1,0 +1,40 @@
+Marker 2.2.1 fast (CPU cores 24-27), first run including model download
+2026-12-01 19:11:23,778 [INFO] marker: Table processing stats: {'tables_ocr': 15, 'tables_total': 15}
+2026-12-01 19:11:23,820 [INFO] marker: Total time: 53.83s
+wall_seconds=57.11 peak_rss_kib=1092824 exit=0
+
+Marker 2.2.1 fast (CPU cores 24-27), cached weights and HF_HUB_OFFLINE=1
+2026-12-01 19:12:20,710 [INFO] marker: Table processing stats: {'tables_ocr': 15, 'tables_total': 15}
+2026-12-01 19:12:20,743 [INFO] marker: Total time: 9.74s
+wall_seconds=11.49 peak_rss_kib=1043884 exit=0
+
+Marker SHA-256 for raw JSON, cold then cached
+24b3bd12d4d36af5ea9a09b988cca498f441bcad91615cc17512662de17e5fe0  .cache/marker-result/benchmark/benchmark.json
+24b3bd12d4d36af5ea9a09b988cca498f441bcad91615cc17512662de17e5fe0  .cache/marker-warm/benchmark/benchmark.json
+
+MinerU 4.2.3 Basic (CPU cores 20-23), first run including model download
+2026-12-01 19:11:06.957 +08:00 | INFO     | mineru.model.runtime.device_state:resolve_runtime_device:68 - Runtime device selected: backend=onnx, mode=cpu, reason=configured_cpu
+2026-12-01 19:14:55.291 +08:00 | INFO     | mineru.backend.analyze:_log_infer_performance:26 - model_list infer finished, file_suffix=pdf, pages=26, cost=136.411933s, speed=0.191 page/s
+Parsed 1 input(s).
+wall_seconds=229.87 peak_rss_kib=4955760 exit=0
+
+MinerU 4.2.3 Basic (CPU cores 20-23), local model source
+2026-12-01 19:15:20.016 +08:00 | INFO     | mineru.model.runtime.device_state:resolve_runtime_device:68 - Runtime device selected: backend=onnx, mode=cpu, reason=configured_cpu
+2026-12-01 19:15:20.052 +08:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_det, providers=['CPUExecutionProvider'], gpu=None, metacommands=None, init_s=0.010
+2026-12-01 19:15:20.108 +08:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_rec, providers=['CPUExecutionProvider'], gpu=None, metacommands=None, init_s=0.028
+2026-12-01 19:15:20.392 +08:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=layout, providers=['CPUExecutionProvider'], gpu=None, metacommands=None, init_s=0.277
+2026-12-01 19:15:27.992 +08:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_det, providers=['CPUExecutionProvider'], gpu=None, metacommands=None, init_s=0.007
+2026-12-01 19:15:28.040 +08:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=ocr_rec, providers=['CPUExecutionProvider'], gpu=None, metacommands=None, init_s=0.023
+2026-12-01 19:15:28.576 +08:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=mfr, providers=['CPUExecutionProvider'], gpu=None, metacommands=None, init_s=0.452
+2026-12-01 19:16:08.212 +08:00 | INFO     | mineru.model.runtime.onnx:ort_session:216 - ONNX session ready: kind=unet, providers=['CPUExecutionProvider'], gpu=None, metacommands=None, init_s=0.009
+2026-12-01 19:16:12.623 +08:00 | INFO     | mineru.backend.analyze:_log_infer_performance:26 - model_list infer finished, file_suffix=pdf, pages=26, cost=52.190916s, speed=0.498 page/s
+Parsed 1 input(s).
+wall_seconds=53.77 peak_rss_kib=4619272 exit=0
+
+MinerU 4.2.3 GPU autodetection only, terminated before model sessions
+2026-12-01 19:10:55.865 +08:00 | INFO     | mineru.model.runtime.onnx_device:resolve_onnx_device:195 - ONNX device selected: OnnxSelection(device='gpu', adapter=WebGPUDevice(kind='discrete', kind_source='vulkan', unified_memory=None, vendor_id=4318, device_id=7601, metadata=(('Discrete', '1'), ('card_idx', '0'), ('pci_bus_id', '0000:01:00.0')), vulkan_device=(4318, 7601), dedicated_memory_bytes=17179869184), reason='discrete_gpu', backend='webgpu')
+2026-12-01 19:10:55.865 +08:00 | INFO     | mineru.model.runtime.device_state:resolve_runtime_device:68 - Runtime device selected: backend=onnx, mode=gpu, reason=discrete_gpu
+
+Marker 2.2.1 Surya 0.24.0 default settings, package source inspection
+    VLLM_DOCKER_IMAGE: str = "vllm/vllm-openai:v0.25.1"
+    VLLM_DTYPE: str = "bfloat16"
