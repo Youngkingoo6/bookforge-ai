@@ -1,0 +1,11 @@
+.git
+.venv*
+.cache
+.tools
+bookforge-data
+evidence
+output
+tests
+**/__pycache__
+frontend/node_modules
+frontend/dist

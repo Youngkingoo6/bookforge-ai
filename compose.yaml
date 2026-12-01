@@ -1,0 +1,99 @@
+name: bookforge
+x-runtime: &runtime
+  image: bookforge/workbench:local
+  restart: unless-stopped
+  networks: [core]
+  security_opt: [no-new-privileges:true]
+  environment:
+    BOOKFORGE_DATA: /data/jobs
+    BOOKFORGE_DATABASE: postgresql+psycopg://bookforge:${BOOKFORGE_DB_PASSWORD:?run scripts/deploy_local.sh}@db/bookforge
+    BOOKFORGE_BROKER: redis://queue:6379/0
+    BOOKFORGE_EPUBCHECK: /opt/epubcheck-5.4.0/epubcheck.jar
+    BOOKFORGE_MINERU_BIN: /opt/mineru/bin/mineru-kit
+    MINERU_HOME: /models
+    HF_HUB_OFFLINE: "1"
+  volumes:
+    - workbooks:/data
+    - models:/models
+  depends_on:
+    db:
+      condition: service_healthy
+    queue:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    restart: unless-stopped
+    networks: [core]
+    environment:
+      POSTGRES_DB: bookforge
+      POSTGRES_USER: bookforge
+      POSTGRES_PASSWORD: ${BOOKFORGE_DB_PASSWORD:?run scripts/deploy_local.sh}
+    volumes:
+      - jobs-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "bookforge", "-d", "bookforge"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+  queue:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    networks: [core]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - queue-db:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+  api:
+    <<: *runtime
+    cpus: 2
+    mem_limit: 2g
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  worker:
+    <<: *runtime
+    cpus: 4
+    mem_limit: 8g
+    pull_policy: never
+    init: true
+    command: ["celery", "-A", "workbench.worker:QUEUE", "worker", "--concurrency", "1", "--loglevel", "INFO"]
+    stop_grace_period: 40s
+  gateway:
+    image: bookforge/gateway:local
+    build:
+      context: .
+      dockerfile: deploy/Gateway.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${BOOKFORGE_PORT:-18088}:8080"
+    networks: [frontend, core]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+networks:
+  frontend:
+  core:
+    internal: true
+
+volumes:
+  workbooks:
+  models:
+  jobs-db:
+  queue-db:

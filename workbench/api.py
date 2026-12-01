@@ -34,6 +34,13 @@ REVISION = r"[0-9a-f]{64}"
 ACCEPTED_ASSET = re.compile(rf"{REVISION}\.(png|jpg|svg)")
 
 
+def _mineru_available():
+    executable = os.getenv("BOOKFORGE_MINERU_BIN")
+    models = Path(os.environ.get("MINERU_HOME", Path.home() / ".cache" / "mineru"))
+    return bool(executable and os.access(executable, os.X_OK)
+                and (models / "models/MinerU-4_models_onnx/.mineru_files.json").is_file())
+
+
 async def reconcile():
     while True:
         try:
@@ -116,7 +123,7 @@ def health():
         session.execute(text("SELECT 1"))
     if not EPUBCHECK.is_file():
         raise HTTPException(503, "EPUBCheck 不可用")
-    return {"status": "ok", "mineru_local": bool(os.getenv("BOOKFORGE_MINERU_BIN"))}
+    return {"status": "ok", "mineru_local": _mineru_available()}
 
 
 @app.get("/api/jobs")
@@ -139,7 +146,7 @@ def create_job(pdf_file: UploadFile, rights: str = Form(min_length=1, max_length
     allowed = (".zip", ".json") if parser == "mineru" else (".json",)
     if parser_file and (parser == "native" or extension not in allowed):
         raise HTTPException(422, "解析器与结果文件格式不匹配")
-    if parser != "native" and not parser_file and (parser != "mineru" or not os.getenv("BOOKFORGE_MINERU_BIN")):
+    if parser != "native" and not parser_file and (parser != "mineru" or not _mineru_available()):
         raise HTTPException(422, "请提供对应解析器的本地结果文件")
     identifier = str(uuid4())
     directory = DATA / identifier

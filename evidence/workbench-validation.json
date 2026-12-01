@@ -1,0 +1,33 @@
+{
+  "browser": {
+    "actionableUpload": "passed",
+    "tocJump": "passed",
+    "sourceHighlight": "passed",
+    "readingOrder": "passed",
+    "downloads": "passed",
+    "reload": "passed",
+    "horizontalOverflowAt": [],
+    "checkedViewportWidths": [
+      375,
+      768,
+      1024,
+      1440
+    ],
+    "browserErrors": []
+  },
+  "recovery": {
+    "worker_loss_during_mineru": "replayed with same operation",
+    "postgres_redis_restart": "revision retained",
+    "pages": 26
+  },
+  "api_test": {
+    "script": "scripts/check_workbench.py",
+    "exit_code": 0,
+    "source_pages": 26,
+    "outline": [
+      "nine source-bound entries"
+    ],
+    "epubcheck": "zero errors and warnings",
+    "azw3": "verified"
+  }
+}

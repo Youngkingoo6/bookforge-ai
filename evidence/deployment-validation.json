@@ -1,0 +1,98 @@
+{
+  "job": "c6649d7c-175b-46fa-99a8-22f14357c882",
+  "revision": "2342f137179aec9823985d6544e43b1ddc4ea2a2f2f0fc062aca8a356038deb0",
+  "automatic_mineru_seconds": 64.04,
+  "source_pages": 26,
+  "epubcheck": "zero errors and warnings",
+  "azw3_roundtrip": "passed",
+  "files": {
+    "BookForge-Workbench-Acceptance.epub": {
+      "sha256": "34bd9098b0cfa16ec4e8400f6e00e5f250420c65f6dcd080d3bb37514e6271bd",
+      "bytes": 10352677
+    },
+    "BookForge-Workbench-Acceptance.azw3": {
+      "sha256": "ee09e0602e2896a5bf2edd3d5cefbf6824910e665b1a132532e7b0dc471b273e",
+      "bytes": 10683148
+    },
+    "epubcheck.txt": {
+      "sha256": "a0ccb9442db4808c4a4f1d51310a27603a09f8c0b0a35c49073cc63fb18fcb86",
+      "bytes": 147
+    },
+    "quality.json": {
+      "sha256": "90c06d474bbf123c1d882f91efa072a62607a4ff919bc89ef383fb97ac9eeb83",
+      "bytes": 5361
+    }
+  },
+  "worker_container_kill_and_recovery": "passed",
+  "whole_compose_restart_persisted_book": true,
+  "host_nginx_response_unchanged": true,
+  "host_nginx_sha256": "301bd9f16f94feedfae7a946a14bac38cb73c43efe6117bc5586835af03d7d6f",
+  "gateway": "127.0.0.1:18088",
+  "internal_services_network": true,
+  "worker": {
+    "uid": 10001,
+    "cpu_limit": 4,
+    "memory_limit_gib": 8,
+    "mineru_backend": "local CPU"
+  },
+  "calibre_container_package": "8.5.0+ds-1+deb13u3",
+  "epubcheck_version": "5.4.0",
+  "azw3_roundtrip_outline_labels_and_destinations": 9,
+  "worksheet_cells_matching_source": 9,
+  "source_full_page_image_fallbacks": 22,
+  "automatic_mineru_timing_scope": "wall time from upload to review, including forced worker loss and recovery",
+  "compose_api": {
+    "job": "6ff608f7-0499-44d7-b820-3f14aa736a07",
+    "pages": 26,
+    "outline": 9,
+    "source_preview": "PNG",
+    "queued_export": "ready",
+    "failed_retry": "verified",
+    "stale_revision": "rejected",
+    "epubcheck": "clean",
+    "azw3": "verified"
+  },
+  "compose_browser": {
+    "actionableUpload": "passed",
+    "tocJump": "passed",
+    "sourceHighlight": "passed",
+    "readingOrder": "passed",
+    "downloads": "passed",
+    "reload": "passed",
+    "horizontalOverflowAt": [],
+    "checkedViewportWidths": [
+      375,
+      768,
+      1024,
+      1440
+    ],
+    "browserErrors": []
+  },
+  "kindle_usb_physical": "pending for the deployment release",
+  "final_image_release": {
+    "job": "ec16e6e7-6688-4abe-a3f7-fb7dbb8d05a3",
+    "revision": "1c6b60034ef3926a2be671ceef3744919f76217077e4aa6e39f06eb7583c4975",
+    "automatic_mineru_seconds": 58.4,
+    "source_pages": 26,
+    "epubcheck": "zero errors and warnings",
+    "azw3_roundtrip": "passed",
+    "files": {
+      "BookForge-Workbench-Acceptance.epub": {
+        "sha256": "a50fb6852ba2cb97f4bbefead1a53babc5bb69945029b116f0284514211ec636",
+        "bytes": 10352677
+      },
+      "BookForge-Workbench-Acceptance.azw3": {
+        "sha256": "992f2f331020fb3ff2b7b1c836ba8fc866787c08147243fce955775c1e6b9218",
+        "bytes": 10683148
+      },
+      "epubcheck.txt": {
+        "sha256": "a0ccb9442db4808c4a4f1d51310a27603a09f8c0b0a35c49073cc63fb18fcb86",
+        "bytes": 147
+      },
+      "quality.json": {
+        "sha256": "56286b4aa03d32a677ab964295e9d3721e0f994dd102453a0e25fccfcc888997",
+        "bytes": 5361
+      }
+    }
+  }
+}

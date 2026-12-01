@@ -27,6 +27,22 @@ npm --prefix frontend run build
 
 准备第一阶段的模型测试输出后，执行 `python3 scripts/check_workbench.py` 与 `npm --prefix frontend run check:ui`。自定义浏览器用 `BOOKFORGE_CHROME`，自定义 API 地址用 `--base` 和 `BOOKFORGE_URL`。
 
+## 本机 Compose 部署
+
+```bash
+scripts/deploy_local.sh
+docker compose --env-file bookforge-data/compose.env ps
+curl -fsS http://127.0.0.1:18088/api/health
+```
+
+工作台默认只在本机的 `http://127.0.0.1:18088/` 提供访问。独立 Nginx 网关提供前端与 API。PostgreSQL、Redis、API 和 Celery 使用 Compose 内网。所有业务数据存放在本项目的命名卷中。首次部署时将生成数据库密码并保存在 `bookforge-data/compose.env`。初次部署前可用 `BOOKFORGE_PORT` 设定端口，或修改已生成配置中的端口字段。不要重生成已关联数据库卷的密码。
+
+部署脚本将已验证的本机 MinerU 缓存复制到模型卷。首次安装如需自动 MinerU 处理，可先执行阶段一的 `scripts/run_model_cpu.sh mineru` 准备缓存，再运行部署脚本。工作进程在内网中使用本地模型，默认走 CPU。部署现场核查可运行 `python3 scripts/check_workbench.py --base http://127.0.0.1:18088` 和 `BOOKFORGE_URL=http://127.0.0.1:18088 npm --prefix frontend run check:ui`。
+
+复现工作容器恢复时，在隔离测试环境运行 `python3 scripts/check_release.py`。通过 API 看到该作业进入 `running` 后，对同一个项目运行 `docker compose --env-file bookforge-data/compose.env kill -s SIGKILL worker` 和 `docker compose --env-file bookforge-data/compose.env up -d worker`。等待脚本完成后，记录报告里的作业 ID、修订和 AZW3 哈希。重启 Compose 后再次下载同一作业的 AZW3，并比较修订和哈希。
+
+升级时重新运行部署脚本。查看日志使用 `docker compose --env-file bookforge-data/compose.env logs --tail=100 api worker gateway`。停机保留数据可使用同一 Compose 命令的 `stop` 子命令。原始 PDF、BookIR、导出和验证证据位于 `bookforge_workbooks` 卷，数据库记录位于 `bookforge_jobs-db` 卷。备份前等待作业结束并停止网关、API 和 worker，再通过 `pg_dump` 导出 PostgreSQL，并归档工作文件卷及 `bookforge-data/compose.env`。
+
 ## 第一阶段基准
 
 在仓库根目录执行。阶段一以离线命令行运行，下载文件和环境位于仓库的 `.cache/`、`.tools/` 和 `.venv/`。
@@ -59,7 +75,9 @@ docker run --rm --network none --gpus "device=$gpu" \
 
 ## Kindle 人工验收
 
-1. 在本机运行 `scripts/reproduce.sh` 生成经 EPUBCheck 校验的 EPUB3 和本地转换的 AZW3。通过 USB 把 `output/bookforge-phase1.azw3` 复制到 Kindle 的 `documents` 目录，核对文件 SHA-256 后安全弹出设备。在 Kindle 图书馆打开样本，记录型号和固件。 [样本校验值](../evidence/sample-sha256.txt)
+部署版验收先运行 `python3 scripts/check_release.py`。命令从工作台实际提交基准、运行 MinerU、校验 EPUB3、转换 AZW3，并把两个文件、检查日志和 SHA-256 清单写入 `output/workbench-release/`。需已准备基准 PDF、工作台本地模型和宿主机的 Calibre。
+
+1. 将 `output/workbench-release/BookForge-Workbench-Acceptance.azw3` 通过 USB 复制到 Kindle 的 `documents` 目录。按 `release-check.json` 核对文件 SHA-256，安全弹出后在 Kindle 图书馆打开 **BookForge Workbench Acceptance**，记录型号和固件。复测第一阶段时改用 `output/bookforge-phase1.azw3`。 [第一阶段校验值](../evidence/sample-sha256.txt)
 2. 检查 9 条目录标题和跳转。用目录定位 **Controlled mechanics worksheet**（源 PDF 第 25 页），核对中文、折线图、表格 9 个单元格、分式和合并表截图。调大字号确认正文能重排。
 3. 检查 **Scanned observation sheet**（源 PDF 第 26 页）和一张教材整页图，确认页面完整且文字可辨认。扫描页的字号保持原样。记录导入、打开及各项通过或失败，失败项附标题和截图。 [Calibre 往返证据](../evidence/delivery.json)
 
