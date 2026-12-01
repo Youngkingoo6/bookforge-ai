@@ -1,6 +1,6 @@
 # 第一阶段验收
 
-**结论：本地技术验收通过，第一阶段等待目标 Kindle 实机签收。**
+**结论：第一阶段通过。Kindle 实机验证采用本地 EPUB → AZW3 → USB 导入路径。**
 
 | 项目 | 结果 | 证据或剩余条件 |
 | --- | --- | --- |
@@ -11,7 +11,7 @@
 | Calibre 转换 | 通过 | EPUB → AZW3 → EPUB，目录、原文、语义表和图片通过往返核查 |
 | MinerU V100 模型推理 | 通过 | 单张 V100 隔离运行，Basic WebGPU 跑完 26 页，已记录 ONNX 提供程序、CPU 子模型及峰值显存。 [GPU 运行记录](../evidence/mineru-v100.txt) |
 | Marker V100 兼容性 | 已判定 | 默认 Surya/vLLM 路径架构要求 7.5。Marker Fast CPU 通过基准，作为备用；V100 GPU 模式不启用 |
-| Kindle 实机兼容性 | 待用户确认 | 对修复版执行 Send to Kindle 实际转换和目标设备阅读，记录目录、中文、图表及阅读表现。 [操作步骤](OPERATIONS.md#kindle-人工验收) |
+| Kindle 实机兼容性 | USB 路径通过 | Kindle Paperwhite（第 10 代），固件 5.18.1.1.1。目录和第 2 章显示正常，练习页字号调整触发正文重排，折线图、分式和两张表可读，扫描页三行英文均清晰。 [实机记录](../evidence/kindle-usb.md) |
 | 性能、版本和交接 | 通过 | 已记录 CPU、单卡 WebGPU 运行证据、依赖版本、权重及运行库哈希 |
 
-目标 Kindle 实测通过并记录设备、固件与样本校验值后，更新状态为第一阶段整体通过。
+扫描页用整页图保留原始排版，字号菜单不改变图片里的文字。Send to Kindle 的 EPUB 云端转换尚未实测。

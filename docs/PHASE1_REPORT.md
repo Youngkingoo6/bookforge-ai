@@ -57,8 +57,8 @@ GPU 基础设施通过。初测期间 Qwen 占用两张卡，随后经用户授�
 
 ## Kindle
 
-EPUBCheck 5.4.0 为零错误、零警告。Calibre 成功生成 AZW3，经 AZW3 → EPUB 回读后保留 9 条目录、4 段受控原文、9 个表格单元格、原图、SVG、两个 PNG 局部回退和 25 张整页图。Linux 下另用 Chrome 检查了受控 XHTML。当前设备验收走 Send to Kindle 实际转换和目标 Kindle 实机阅读，由用户操作。 [EPUBCheck 日志](../evidence/epubcheck.txt) · [往返证据](../evidence/delivery.json) · [Send to Kindle](https://www.amazon.com/sendtokindle)
+EPUBCheck 5.4.0 为零错误、零警告。Calibre 成功生成 AZW3，经 AZW3 → EPUB 回读后保留 9 条目录、4 段受控原文、9 个表格单元格、原图、SVG、两个 PNG 局部回退和 25 张整页图。Linux 下另用 Chrome 检查了受控 XHTML。目标 Kindle 已通过 USB 导入后的阅读验证。Send to Kindle 的 EPUB 云端转换尚未实测。 [EPUBCheck 日志](../evidence/epubcheck.txt) · [往返证据](../evidence/delivery.json) · [实机记录](../evidence/kindle-usb.md)
 
 ## 选型
 
-采用 PyMuPDF 作为来源坐标、原生文字、图像和矢量对象的主通道。MinerU Basic 单卡 WebGPU 是结构候选，Marker Fast 是扫描 OCR 的 CPU 备用路线。原文定位和覆盖检查通过后才采用模型结果。复杂公式、表格和阅读顺序无法确认时保留局部原图，区域也无法定位时使用整页回退并报告。EPUB3 由 BookIR 渲染并经过 EPUBCheck 零警告门槛。Calibre 用于本地格式转换证据。第一阶段等待 Kindle 实机结果后关闭。
+采用 PyMuPDF 作为来源坐标、原生文字、图像和矢量对象的主通道。MinerU Basic 单卡 WebGPU 是结构候选，Marker Fast 是扫描 OCR 的 CPU 备用路线。原文定位和覆盖检查通过后才采用模型结果。复杂公式、表格和阅读顺序无法确认时保留局部原图，区域也无法定位时使用整页回退并报告。EPUB3 由 BookIR 渲染并经过 EPUBCheck 零警告门槛。当前已在目标 Kindle 验证 Calibre 转换后的本地阅读路径。
