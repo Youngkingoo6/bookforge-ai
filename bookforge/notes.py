@@ -1,0 +1,136 @@
+"""Group margin annotations by source position and apply page-local review."""
+
+import re
+
+from .ir import OmittedRegion
+
+
+def _position(block):
+    x0, y0, _, _ = block.sources[0].bbox
+    return y0, x0
+
+
+def _definition(term, candidate, *, require_annotation=True):
+    if (require_annotation and candidate.annotation != "margin") or not (candidate.text or candidate.asset):
+        return False
+    if re.match(r"^[^\s：:]{1,22}[：:]", (candidate.text or "").strip()):
+        return False
+    x, y, _, end = term.sources[0].bbox
+    next_x, next_y, _, _ = candidate.sources[0].bbox
+    return abs(x - next_x) <= 5 and next_y > y and -2 <= next_y - end <= 10
+
+
+def note_groups(page):
+    pending = sorted((block for block in page.blocks if block.annotation), key=_position)
+    groups = []
+    while pending:
+        block = pending.pop(0)
+        group = [block]
+        if block.annotation == "margin" and re.fullmatch(r"[^\n：:]{1,30}[：:]", (block.text or "").strip()):
+            following = next((item for item in pending if _definition(block, item)), None)
+            if following:
+                pending.remove(following)
+                group.append(following)
+        groups.append(group)
+    preferred = {identifier: position for position, identifier in enumerate(page.note_order)}
+    return sorted(groups, key=lambda group: preferred.get(group[0].id, len(preferred)))
+
+
+def margin_number_ids(page, *, include_annotations=False):
+    for block in page.blocks:
+        if (block.folio or (block.annotation and not include_annotations)
+                or not re.fullmatch(r"[0-9]{1,3}", (block.text or "").strip())):
+            continue
+        x0, y0, x1, y1 = block.sources[0].bbox
+        narrow = x1 - x0 < .05 * page.width and (x1 < .10 * page.width or x0 > .89 * page.width)
+        joined_to_symbol = (len(block.text.strip()) == 3 and x1 - x0 < .09 * page.width
+                            and x0 > .85 * page.width and x1 > .90 * page.width)
+        if (narrow or joined_to_symbol) and .08 * page.height < y0 < y1 < .90 * page.height:
+            yield block.id
+
+
+def classify_margin_notes(page):
+    """Relocate a narrow printed definition when matching prose runs beside it."""
+    candidates = sorted((block for block in page.blocks if block.text and block.kind in ("text", "heading")
+                         and not (block.folio or block.caption_for or block.layout)
+                         and block.annotation in (None, "margin")), key=_position)
+    prose = [block for block in candidates if block.kind == "text" and not block.annotation and len(block.text) >= 45
+             and block.sources[0].bbox[2] - block.sources[0].bbox[0] >= .46 * page.width]
+    matches = []
+    deferred = []
+    for block in candidates:
+        match = re.fullmatch(r"([^\n：:]{2,22})[：:]([^\n]*)", block.text.strip())
+        x0, y0, x1, y1 = block.sources[0].bbox
+        if not match or x1 - x0 > .22 * page.width:
+            continue
+        term, definition = map(str.strip, match.groups())
+        following = None
+        latest_body_start = y0 + 12
+        if not definition:
+            following = next((item for item in candidates if
+                              item.sources[0].bbox[2] - item.sources[0].bbox[0] <= .22 * page.width
+                              and _definition(block, item, require_annotation=False)), None)
+            if following is None:
+                continue
+            next_left, _, next_right, next_bottom = following.sources[0].bbox
+            x0, x1 = min(x0, next_left), max(x1, next_right)
+            # A split note can start next to a heading and continue beside the prose.
+            y1 = max(y1, next_bottom)
+            latest_body_start = y1
+        beside = [
+            item for item in prose
+            if 3 <= max(x0 - item.sources[0].bbox[2], item.sources[0].bbox[0] - x1) <= .10 * page.width
+            and term in item.text
+        ]
+        body = next((item for item in beside if y0 <= item.sources[0].bbox[3] + 12
+                     and item.sources[0].bbox[1] <= latest_body_start and item.sources[0].bbox[1] < y1), None)
+        if body is not None:
+            matches.append((block, following, term, body))
+        elif following is not None:
+            deferred.append((block, following, term, y1, beside))
+
+    # A top-of-column definition can precede the paragraph where its term is introduced.
+    # Require an independently matched definition in the same margin and body paragraph.
+    anchors = {}
+    for block, _, _, body in matches:
+        anchors.setdefault(body.id, []).append(block.sources[0].bbox[0])
+    for block, following, term, y1, beside in deferred:
+        left = block.sources[0].bbox[0]
+        body = next((item for item in beside if 0 <= item.sources[0].bbox[1] - y1 <= .035 * page.height
+                     and any(abs(left - anchor) <= 5 for anchor in anchors.get(item.id, ()))), None)
+        if body is not None:
+            matches.append((block, following, term, body))
+
+    for block, following, term, body in matches:
+        if following:
+            following.annotation = "margin"
+            following.kind = "text"
+        block.annotation = "margin"
+        block.kind = "text"
+        body.bold_terms = list(dict.fromkeys([*(body.bold_terms or []), term]))
+
+
+def edit_note(page, block_id, action, protected=()):
+    groups = note_groups(page)
+    index = next((index for index, group in enumerate(groups) if any(block.id == block_id for block in group)), None)
+    if action == "delete":
+        if index is None and block_id not in margin_number_ids(page):
+            return False
+        ids = {block_id} if index is None else {block.id for block in groups[index]}
+        if ids.intersection(protected) or len(page.blocks) <= len(ids):
+            return False
+        page.omissions.extend(OmittedRegion(source=source, reason="review_note_removed")
+                              for block in page.blocks if block.id in ids for source in block.sources)
+        page.blocks = [block for block in page.blocks if block.id not in ids]
+        page.note_order = [key for key in page.note_order if key not in ids]
+        return True
+    if index is None:
+        return False
+    if action not in ("up", "down"):
+        return False
+    target = index - 1 if action == "up" else index + 1
+    if not 0 <= target < len(groups):
+        return False
+    groups[index], groups[target] = groups[target], groups[index]
+    page.note_order = [group[0].id for group in groups]
+    return True

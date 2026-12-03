@@ -29,7 +29,7 @@ def _box(bounds, width, height, scale_x, scale_y):
             min(width, x1 * scale_x), min(height, y1 * scale_y))
 
 
-def import_proposals(engine, data, sizes):
+def import_proposals(engine, data, sizes, *, include_captions=False):
     if engine == "mineru":
         version = data["metadata"]["producer"]["version"]
         pages = [(p["page_idx"] + 1, p["blocks"], (1, 1)) for p in data["pages"]]
@@ -53,6 +53,12 @@ def import_proposals(engine, data, sizes):
         if number in result or not 1 <= number <= len(sizes) or min(source_width, source_height) <= 0:
             raise ValueError(f"Invalid {engine} page coordinates at page {number}")
         width, height = sizes[number - 1]
+        if engine == "mineru" and include_captions:
+            blocks = [item for block in blocks for item in (
+                block, *({"type": role, "bbox": child.get("bbox"), "content": child.get("content")}
+                         for role in ("captions", "footnotes") for child in (block.get(role) or ())
+                         if isinstance(child, dict)),
+            )]
         for block in blocks:
             kind, bounds, text, score = (block.get(key) for key in keys)
             if not kind or not bounds:

@@ -37,11 +37,41 @@ curl -fsS http://127.0.0.1:18088/api/health
 
 工作台默认只在本机的 `http://127.0.0.1:18088/` 提供访问。独立 Nginx 网关提供前端与 API。PostgreSQL、Redis、API 和 Celery 使用 Compose 内网。所有业务数据存放在本项目的命名卷中。首次部署时将生成数据库密码并保存在 `bookforge-data/compose.env`。初次部署前可用 `BOOKFORGE_PORT` 设定端口，或修改已生成配置中的端口字段。不要重生成已关联数据库卷的密码。
 
+单个 PDF 最大 1 GiB，随 PDF 上传的模型结果文件最大 128 MiB。上传时网关和 API 会使用本地磁盘暂存，处理目录还会保留原 PDF。
+
+项目首页支持按书名和状态组合筛选，结果按每页 10、20 或 50 个项目分页。勾选行或「全选本页」后可翻页继续选择。切换书名或状态筛选时清除选择。单个或批量删除已结束的项目需要确认。确认后项目从工作台移除，后台清理工作台内的 PDF 副本、修订和导出文件。
+
+新建项目可在「扫描版 OCR」下选择「Advanced（GPU）」或「Basic（CPU）」。本机 GPU 模式可用时默认 Advanced。已上传的项目可从「OCR 重新识别」选择模式。Advanced 每 16 页保存一个检查点，Basic 每 48 页保存一个检查点。工作台显示已识别页数，重试复用同模式、同源文件的完整批次。正文 OCR 区域带有原始页码与坐标。识别出的图片、曲线图、复杂表格和无法可靠转成文字的区域使用原图裁切。
+
+项目列表显示当前处理步骤和已保存页数。项目详情还显示已用时、每张 GPU 正在处理的页码及其已提取页数。每个批次独立保存，完成顺序可以不同。
+
+创建项目 API 的表单参数 `mode` 和重新识别 API 的 JSON 字段 `mode` 接受 `advanced` 或 `basic`。省略时选择本机可用的默认模式。明确选择 Advanced 时需要已配置的 GPU。工作台也支持上传 MinerU、Marker 或 PaddleOCR 的已有结果。
+
+新建项目时可填写「转换页码范围」，例如 `2-3,9`，按 PDF 物理页码选中第 2、3、9 页。留空转换全书。OCR、进度、预览和 EPUB 都以所选页为范围，完整源 PDF 随项目保留。重试和重新识别沿用创建时的范围，工作台仍显示原 PDF 页码。创建项目 API 的表单参数为 `page_range`。
+
+原文对照编辑器一次显示一整页 PDF 及其对应的电子书页。并排显示时，两侧可见页面的上下边沿对齐，页面高度随较长的一侧自动展开。使用浏览器页面滚动，原 PDF 保持原始比例。输入 PDF 页码并按 Enter 可跳到该页。对照区右上方的「目录」可按章节跳到 EPUB 预览的对应位置。
+
+预览中的印刷页码以预览纸张的右侧和底边为对齐基准。正文较短的页面仍将页码放在右下角，正文较长时随纸张一起向下延伸。
+
+在「EPUB 预览」单击文字即可在原位置输入，并高亮对应的 PDF 原文。也可以按 Tab 移到内容块，按 Enter 开始原位编辑。拖选可复制文字。定位原文、保留原图、取消和保存放在同一组按钮中。「保留此块原图」可用同一区域的 PDF 裁切替换误识别的手写文字。保存和撤销均在当前预览中原位更新。「取消修正」会恢复原文并收起该组按钮。点击图片可定位原文。未改动文字时，点空白处或按 Esc 可收起操作条。
+
+把光标放在要删的文字行，再点「删除此行」。按预览的实际换行删除，操作立即保存。修正记录显示被删除的文字，点「撤销此条」可恢复原位。整行是独立内容块时，可从该页的修正记录或全书索引撤销。
+
+有单独修正记录的内容块旁显示绿色竖线。点击该块可在下方查看修正记录和撤销入口。撤销该块的最后一条记录时，竖线随记录一并消失。
+
+对照区右上方的「修正记录」列出整本书尚未撤销的人工改动，最近的在前。自动 OCR、程序排版和全书批量处理计入转换版本和质量报告。点一条人工记录可跳到对应 PDF 页。文字修正会选中预览里的对应块，源码修改会打开该页源码，页级记录会定位到该页的记录。撤销后，该条记录从索引移除。
+
+在「源码」中进入「编辑源码」，可修改文字块及内联样式，例如 `style="text-align:center; font-size:1.2em"`。保留页码锚点、块 ID 和图片引用可维持与原 PDF 的定位关系。「EPUB 预览」右上角并列显示「用原图保留此页」和「删除此页」。删除页会将其从 EPUB 正文与导航排除，原 PDF 页仍显示在对照中，可单独恢复。保存修改、删页或恢复页会生成修订。每条修正记录显示在对应内容块、源码或页面旁，点击「撤销此条」会移除该条记录，并保留其他独立修改。流式 EPUB 的行尾随阅读设置重排。
+
 部署脚本将已验证的本机 MinerU 缓存复制到模型卷。首次安装如需自动 MinerU 处理，可先执行阶段一的 `scripts/run_model_cpu.sh mineru` 准备缓存，再运行部署脚本。工作进程在内网中使用本地模型，默认走 CPU。部署现场核查可运行 `python3 scripts/check_workbench.py --base http://127.0.0.1:18088` 和 `BOOKFORGE_URL=http://127.0.0.1:18088 npm --prefix frontend run check:ui`。
 
-复现工作容器恢复时，在隔离测试环境运行 `python3 scripts/check_release.py`。通过 API 看到该作业进入 `running` 后，对同一个项目运行 `docker compose --env-file bookforge-data/compose.env kill -s SIGKILL worker` 和 `docker compose --env-file bookforge-data/compose.env up -d worker`。等待脚本完成后，记录报告里的作业 ID、修订和 AZW3 哈希。重启 Compose 后再次下载同一作业的 AZW3，并比较修订和哈希。
+Advanced 整书识别使用 llama.cpp。部署脚本从常规模型缓存中的 `MinerU2.5-Pro-2605-1.2B-GGUF` 子目录复制已验证的权重。也可以用 `BOOKFORGE_ADVANCED_MODEL_SEED` 指定包含权重和 `.mineru_complete` 的目录。查看 `/api/health` 的 `mineru_advanced_local` 确认模型可用。
 
-升级时重新运行部署脚本。查看日志使用 `docker compose --env-file bookforge-data/compose.env logs --tail=100 api worker gateway`。停机保留数据可使用同一 Compose 命令的 `stop` 子命令。原始 PDF、BookIR、导出和验证证据位于 `bookforge_workbooks` 卷，数据库记录位于 `bookforge_jobs-db` 卷。备份前等待作业结束并停止网关、API 和 worker，再通过 `pg_dump` 导出 PostgreSQL，并归档工作文件卷及 `bookforge-data/compose.env`。
+部署脚本自动检测已验收的 Tesla V100，跳过正在被其他服务用于计算的显卡。每个识别进程按 GPU UUID 和对应 DRM 节点绑定单卡。整本 Advanced 扫描由空闲进程领取尚待处理的批次，最后校验页码并按原顺序合并。只有一张可用卡时由它完成所有批次。需要在隔离测试中限定 GPU 0，可用 `BOOKFORGE_ADVANCED_GPU_INDEX=0 scripts/deploy_local.sh`。检测结果保存在 `bookforge-data/advanced-workers.compose.json`。
+
+复现工作容器恢复时，在隔离测试环境运行 `python3 scripts/check_release.py`。通过 API 看到该作业进入 `running` 后，使用下文带生成配置的 Compose 命令执行 `kill -s SIGKILL worker`，再执行 `up -d worker`。等待脚本完成后，记录报告里的作业 ID、修订和 AZW3 哈希。重启 Compose 后再次下载同一作业的 AZW3，并比较修订和哈希。批次互斥及页序可用 `.venv-workbench/bin/python -m unittest discover -s tests -p test_parallel_scan.py -v` 复验。
+
+升级时重新运行部署脚本。手动查看各 GPU 进程或整体停机时，Compose 命令使用 `--env-file bookforge-data/compose.env -f compose.yaml -f bookforge-data/advanced-workers.compose.json`，再接 `ps`、`logs` 或 `stop`。通过各 worker 内的 `nvidia-smi -L` 核对单卡可见性。原始 PDF、BookIR、导出和验证证据位于 `bookforge_workbooks` 卷，数据库记录位于 `bookforge_jobs-db` 卷。备份前等待作业结束并停止网关、API 和所有 worker，再通过 `pg_dump` 导出 PostgreSQL，并归档工作文件卷及 `bookforge-data/compose.env`。
 
 ## 第一阶段基准
 

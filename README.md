@@ -8,6 +8,7 @@
 - [EPUB3 样本](output/bookforge-phase1.epub) 含目录、源页导航、可重排测试页，以及用于保真的整页和局部图像。校验记录见 [EPUBCheck 输出](evidence/epubcheck.txt)。
 - [第一阶段实测报告](docs/PHASE1_REPORT.md) 记录硬件、质量、性能、兼容性和选型。
 - [验收](docs/ACCEPTANCE.md) 与 [交接](CURRENT_HANDOFF.md) 提供阶段状态。
+- [全书转换标准](docs/CONVERSION_STANDARD.md) 规定文字重排、装饰省略和原图保真。
 - [需求](docs/PRD.md)、[架构](docs/ARCHITECTURE.md)、[BookIR](docs/BOOKIR_SPEC.md)、[计划](docs/DEVELOPMENT_PLAN.md) 和 [运行手册](docs/OPERATIONS.md) 提供开发约束及复现命令。
 
 要复现第一阶段基准，在仓库根目录运行 `scripts/reproduce.sh`。需要 `uv`、Java、Calibre、`curl`、`unzip` 和 GNU `time`。脚本准备固定版本的样本和依赖，再生成和校验 EPUB3，并用 Calibre 做 AZW3 往返检查。

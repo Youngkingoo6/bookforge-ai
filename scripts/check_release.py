@@ -30,10 +30,10 @@ def validate_book(epub):
         expected = ground_truth["worksheet"]
         assert all(region["expected"] in normalized_text(worksheet)
                    for region in expected if region["kind"] in {"section", "text"})
-        cells = [[normalized_text(cell) for cell in row] for row in worksheet.findall(".//{*}table//{*}tr")]
-        expected_cells = next(region["expected"] for region in expected
-                              if region["kind"] == "table" and "expected" in region)
-        assert cells == expected_cells
+        expected_tables = sum(region["kind"] == "table" for region in expected)
+        tables = worksheet.findall(".//{*}img[@class='table']")
+        assert len(tables) == expected_tables
+        assert all(archive.getinfo("EPUB/" + table.attrib["src"]).file_size > 0 for table in tables)
         assert {element.attrib["class"] for element in worksheet.findall(".//{*}img")} >= {
             "image", "vector", "table", "formula",
         }
@@ -62,17 +62,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:18088")
     parser.add_argument("--out", type=Path, default=Path("output/workbench-release"))
+    parser.add_argument("--mode", choices=["advanced", "basic"], default="advanced")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     base = args.base
     health = json.loads(call(base, "/health"))
-    assert health == {"status": "ok", "mineru_local": True}, health
+    readiness = "mineru_advanced_local" if args.mode == "advanced" else "mineru_local"
+    assert health["status"] == "ok" and health[readiness], health
     started = time.monotonic()
     job = create(base, Path("output/pdf/benchmark.pdf"), "OpenStax CC BY 4.0, attribution retained",
-                 "BookForge Workbench Acceptance", parser="mineru")["id"]
-    state = wait_status(base, job, "review", timeout=240)
+                 "BookForge Workbench Acceptance", parser="mineru", mode=args.mode)["id"]
+    state = wait_status(base, job, "review", timeout=480)
     parsed_seconds = round(time.monotonic() - started, 2)
-    assert state["pages"] == 26
+    assert state["pages"] == 26 and state["scan_mode"] == args.mode
     post(base, job, "export", {"revision": state["revision"], "kindle": True})
     ready = wait_status(base, job, "ready", timeout=180)
     names = {"book.epub": "BookForge-Workbench-Acceptance.epub",

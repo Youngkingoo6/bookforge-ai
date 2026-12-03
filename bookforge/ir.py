@@ -11,6 +11,7 @@ Region = tuple[float, float, float, float]
 PageNumber = Annotated[int, Field(ge=1)]
 Media = Literal["image/png", "image/jpeg", "image/svg+xml"]
 BlockId = Annotated[str, StringConstraints(pattern=r"^p[1-9][0-9]*-[1-9][0-9]*$")]
+PageAnchor = Annotated[str, StringConstraints(pattern=r"^page-[1-9][0-9]*$")]
 
 
 class SourceRef(BaseModel):
@@ -47,6 +48,16 @@ class Block(BaseModel):
     cells: list[list[str]] | None = None
     asset: Asset | None = None
     reason: str | None = None
+    label: str | None = None
+    first_line_indent: Annotated[float, Field(ge=0, le=4)] | None = None
+    style: str | None = None
+    align_page_numbers: bool | None = None
+    bold_terms: list[str] | None = None
+    annotation: Literal["margin", "footnote"] | None = None
+    folio: Literal["label", "number"] | None = None
+    caption_for: BlockId | None = None
+    layout: Literal["section-icon", "section-title", "divided-section-title",
+                    "column-left", "column-middle", "column-right"] | None = None
 
     @model_validator(mode="after")
     def valid_representation(self):
@@ -56,6 +67,12 @@ class Block(BaseModel):
             raise ValueError("Asset source is missing from its block")
         if self.text is not None and (self.kind not in ("text", "heading") or not self.text.strip()):
             raise ValueError("Text representation needs a text or heading block")
+        if (self.align_page_numbers or self.bold_terms) and self.text is None:
+            raise ValueError("Text layout requires text")
+        if (self.folio or self.caption_for) and self.text is None:
+            raise ValueError("A page footer or caption requires text")
+        if self.bold_terms and any(not term.strip() for term in self.bold_terms):
+            raise ValueError("Bold terms must contain text")
         if self.cells is not None and (self.kind != "table" or not self.cells or not self.cells[0]
                                       or any(len(row) != len(self.cells[0]) for row in self.cells)):
             raise ValueError("A structured table needs a rectangular cell grid")
@@ -73,20 +90,44 @@ class Proposal(BaseModel):
     confidence: Annotated[float, Field(ge=0, le=1)] | None = None
 
 
+class OmittedRegion(BaseModel):
+    source: SourceRef
+    reason: Literal["decorative_color_block", "decorative_icon", "background_replaced_by_text",
+                    "blank_scan", "review_note_removed", "review_line_removed", "redundant_margin_number",
+                    "outside_page_range"]
+
+
 class Page(BaseModel):
     number: PageNumber
     width: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     height: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     rotation: Literal[0, 90, 180, 270]
-    blocks: Annotated[list[Block], Field(min_length=1)]
+    blocks: list[Block]
     proposals: list[Proposal] = Field(default_factory=list)
+    omissions: list[OmittedRegion] = Field(default_factory=list)
+    excluded: bool = False
+    style: str | None = None
+    note_order: list[BlockId] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def empty_page_requires_review(self):
+        if self.outside_page_range:
+            if self.blocks or self.proposals or not self.excluded:
+                raise ValueError("An unselected page has no converted content")
+        elif not self.blocks and not any(item.reason == "review_line_removed" for item in self.omissions):
+            raise ValueError("A page needs content or a recorded line deletion")
+        return self
+
+    @property
+    def outside_page_range(self):
+        return any(item.reason == "outside_page_range" for item in self.omissions)
 
 
 class OutlineEntry(BaseModel):
     title: str
     source: SourceRef
     level: Annotated[int, Field(ge=1)]
-    target: BlockId
+    target: BlockId | PageAnchor
 
 
 class Book(BaseModel):
@@ -105,6 +146,8 @@ class Book(BaseModel):
         page_map = {page.number: page for page in self.pages}
         if list(page_map) != list(range(1, len(self.pages) + 1)) or len(page_map) != len(self.pages):
             raise ValueError("Pages must be contiguous and ordered")
+        if all(page.excluded for page in self.pages):
+            raise ValueError("A book must retain at least one page")
 
         def check(source):
             page = page_map.get(source.page)
@@ -115,6 +158,9 @@ class Book(BaseModel):
         for page in self.pages:
             if any(block.kind == "page" for block in page.blocks) and len(page.blocks) != 1:
                 raise ValueError("A page fallback covers the whole page")
+            figures = {block.id for block in page.blocks if block.kind in ("image", "vector", "table")}
+            if any(block.caption_for and block.caption_for not in figures for block in page.blocks):
+                raise ValueError("A caption must point to a figure on the same page")
             for block in page.blocks:
                 if block.id in seen or block.sources[0].page != page.number:
                     raise ValueError("Invalid block ID or primary source")
@@ -125,8 +171,12 @@ class Book(BaseModel):
                 if proposal.source.page != page.number:
                     raise ValueError("Proposal is attached to another page")
                 check(proposal.source)
+            for omission in page.omissions:
+                if omission.source.page != page.number:
+                    raise ValueError("Omitted region is attached to another page")
+                check(omission.source)
         for entry in self.outline:
             check(entry.source)
-            if entry.target not in seen:
+            if entry.target not in seen and entry.target != f"page-{entry.source.page}":
                 raise ValueError("Outline entry has an unknown target")
         return self

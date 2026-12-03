@@ -1,6 +1,7 @@
 """Extract verified native content and preserve uncertain areas as PDF renders."""
 
 from collections import defaultdict
+from statistics import median
 from hashlib import file_digest, sha256
 from pathlib import Path
 import re
@@ -8,11 +9,25 @@ import re
 import pymupdf as pdf
 
 from .adapters import import_proposals
-from .ir import Asset, Block, Book, OutlineEntry, Page, SourceRef
+from .geometry import article_icon_matches, article_label
+from .ir import Asset, Block, Book, OmittedRegion, OutlineEntry, Page, SourceRef
+from .list_markers import format_list_markers
 
 VISIBLE_TEXT = pdf.TEXTFLAGS_DICT & ~(pdf.TEXT_PRESERVE_IMAGES | pdf.TEXT_CID_FOR_UNKNOWN_UNICODE)
 ALLOWED_TEXT = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 UNRELIABLE = re.compile(r"[\ufffd\ue000-\uf8ff]|\(cid:\d+\)")
+OCR_TEXT = {"text", "doc_title", "paragraph_title", "header", "footer", "page_number", "captions",
+            "footnotes", "footnote", "list", "reference", "quote", "aside_text", "page_footnote", "ref_text", "index"}
+OCR_GRAPHICS = {"chart": "image", "image": "image", "table": "table", "formula": "formula"}
+OCR_MARKUP = re.compile(r"(?<!\\)\$[^$\n]+\$|\\[([]|</?[a-zA-Z][^>]*>")
+OCR_MATH_OPERAND = r"[A-Z]{1,4}|[a-z]|[0-9]+(?:\.[0-9]+)?"
+OCR_SIMPLE_MATH = re.compile(
+    rf"(?<!\\)\$\s*({OCR_MATH_OPERAND})\s*(\\times|[=<>+/-])\s*({OCR_MATH_OPERAND})\s*\$"
+)
+OCR_SIMPLE_SUBSCRIPT = re.compile(
+    r"(?<!\\)\$\s*([A-Z]{1,4}|[a-z])\s*_\s*(?:\{\s*([0-9]+)\s*\}|([0-9]))\s*([,，。;；:：?？!！]?)\s*\$"
+)
+SUBSCRIPT_DIGITS = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 
 
 def digest_file(path: Path):
@@ -125,7 +140,7 @@ def _region_parts(page, texts, regions, assets):
     return remaining, parts
 
 
-def _tables(page, drawings, texts):
+def _tables(page, drawings, texts, *, preserve_images=False):
     if not drawings:
         return []
     result = []
@@ -136,6 +151,9 @@ def _tables(page, drawings, texts):
         assigned = [sum(pdf.Rect(bounds).contains(line) for bounds in all_cells if bounds is not None)
                     for line, *_ in texts if _overlap(line, rect)]
         if not assigned:
+            continue
+        if preserve_images:
+            result.append((rect, ("table", None, "table_preserved_as_source_image")))
             continue
         exact_grid = (all_cells and all(bounds is not None for bounds in all_cells)
                       and all(n == 1 for n in assigned)
@@ -187,7 +205,134 @@ def _extract_image(page, item, rect, assets):
     return _image(page, rect, assets, xref=xref or None)
 
 
-def _page_blocks(page, assets, proposals, headings):
+def _scan_indent(raster, bounds, page):
+    scale = raster.width / page.rect.width
+    x0, y0, x1, y1 = (round(value * scale) for value in bounds)
+    samples = raster.samples_mv
+    starts = []
+    run = []
+    for y in range(max(0, y0), min(raster.height, y1)):
+        row = samples[y * raster.stride + x0:y * raster.stride + min(x1, raster.width)]
+        ink = [i for i, value in enumerate(row) if value < 113]
+        if len(ink) >= 3:
+            run.append((y, ink[0]))
+        elif run:
+            if len(run) >= 3:
+                starts.append((run[0][0], run[-1][0], median(x for _, x in run)))
+            run = []
+    if len(run) >= 3:
+        starts.append((run[0][0], run[-1][0], median(x for _, x in run)))
+    if len(starts) < 2:
+        return None
+    first = starts[0]
+    typical_height = median(bottom - top + 1 for top, bottom, _ in starts)
+    rest = [start for _, _, start in starts[1:]]
+    delta = first[2] - median(rest)
+    if typical_height >= 5 and typical_height * .45 <= delta <= typical_height * 3.1:
+        return round(delta / typical_height * .86, 1)
+    return None
+
+
+def scan_text(proposal, page_width, *, source_page=None):
+    if proposal.kind not in OCR_TEXT:
+        return None
+    value = _clean(proposal.text)
+    value = OCR_SIMPLE_MATH.sub(
+        lambda m: f"{m[1]} {'×' if m[2] == r'\times' else m[2]} {m[3]}", value
+    )
+    value = OCR_SIMPLE_SUBSCRIPT.sub(lambda m: m[1] + (m[2] or m[3]).translate(SUBSCRIPT_DIGITS) + m[4], value)
+    if (not value or UNRELIABLE.search(value) or OCR_MARKUP.search(value)
+            or ALLOWED_TEXT.search(proposal.text) or proposal.confidence is not None and proposal.confidence < .85):
+        return None
+    if proposal.kind == "index":
+        x0, _, x1, _ = proposal.source.bbox
+        lines = value.splitlines()
+        if x1 - x0 > page_width * .48 or not all(line.startswith("- ") for line in lines):
+            return None
+        value = "\n".join(line[2:].strip() for line in lines)
+    if proposal.kind in {"footnotes", "footnote", "page_footnote"}:
+        value = re.sub(r"^\\(?=\*)", "", value)
+    if source_page is not None and proposal.kind in ("text", "list"):
+        value = format_list_markers(value, source_page, proposal.source.bbox)
+    return value if value.strip() else None
+
+
+def uniform_region(page, rect):
+    """Require the entire region, including its edges, to have near-constant RGB values."""
+    if rect.width < 5 or rect.height < 5:
+        return False
+    pixels = page.get_pixmap(clip=rect, dpi=144, colorspace=pdf.csRGB, alpha=False).samples
+    return all(max(channel) - min(channel) <= 8 for channel in (pixels[offset::3] for offset in range(3)))
+
+
+def _scan_blocks(page, assets, proposals, omissions):
+    if page.rotation or page.first_annot or page.first_widget:
+        return _fallback(page, assets, "page_has_rotation_annotations_or_widgets")
+    regions = [(pdf.Rect(proposal.source.bbox) & page.rect, proposal) for proposal in proposals]
+    figure_frames = [rect for rect, proposal in regions if proposal.kind == "image"
+                     and rect.width >= .45 * page.rect.width and rect.height >= 65
+                     and any(child.kind in ("chart", "table") and rect.contains(inner)
+                             and inner.get_area() <= .92 * rect.get_area() for inner, child in regions)]
+    # A containing figure crop already preserves the subplots, their numbers and any in-frame caption.
+    regions = [(rect, proposal) for rect, proposal in regions
+               if proposal.kind not in ("chart", "table", "captions")
+               or not any(frame.contains(rect) for frame in figure_frames)]
+    graphics = [rect for rect, proposal in regions if proposal.kind in OCR_GRAPHICS]
+    blocks = []
+    raster = None
+    flat = []
+    for index, (rect, proposal) in enumerate(regions):
+        if rect.is_empty:
+            continue
+        if proposal.text.strip().casefold() == "news" and index + 1 < len(regions):
+            label_box, label = regions[index + 1]
+            if article_label(label.text) and article_icon_matches(rect, label_box, page.rect.width, page.rect.height):
+                asset = _image(page, _padded(rect, page), assets, dpi=180)
+                blocks.append({"kind": "image", "sources": [asset.source], "asset": asset,
+                               "reason": "ocr_image_source_region"})
+                continue
+        if proposal.kind in OCR_TEXT:
+            if proposal.kind not in {"captions", "footnotes"} and any(
+                (graphic & rect).get_area() >= rect.get_area() * .85 for graphic in graphics
+            ):
+                # Labels and other text inside a graphic remain in the original crop.
+                continue
+            if value := scan_text(proposal, page.rect.width, source_page=page):
+                heading = proposal.kind in {"doc_title", "paragraph_title"}
+                block = {"kind": "heading" if heading else "text", "sources": [_source(page, rect)],
+                         "text": value, "reason": "ocr_transcription_review"}
+                if proposal.kind == "text" and rect.width > page.rect.width * .28 and rect.height >= 25:
+                    if raster is None:
+                        raster = page.get_pixmap(dpi=102, colorspace=pdf.csGRAY, alpha=False)
+                    block["first_line_indent"] = _scan_indent(raster, rect, page)
+                blocks.append(block)
+                continue
+        region = _padded(rect, page)
+        if (proposal.kind in {"image", "header", "footer"} and not proposal.text.strip()
+                and not any(other.text and _overlap(original, rect) for original, other in regions)
+                and uniform_region(page, region)):
+            flat.append({"source": _source(page, region), "reason": "decorative_color_block"})
+            continue
+        asset = _image(page, region, assets, dpi=180)
+        kind = OCR_GRAPHICS.get(proposal.kind, "image")
+        reason = f"ocr_{proposal.kind}_source_region" if proposal.kind in OCR_GRAPHICS else "ocr_region_needs_review"
+        blocks.append({"kind": kind, "sources": [asset.source], "asset": asset, "reason": reason})
+    if not blocks:
+        return _fallback(page, assets, "ocr_no_recoverable_regions")
+    omissions.extend(flat)
+    return [Block(id=f"p{page.number + 1}-{i}", **block) for i, block in enumerate(blocks, 1)]
+
+
+def _illustrated_cover(page):
+    if page.number != 0:
+        return False
+    sample = page.get_pixmap(dpi=24, colorspace=pdf.csRGB, alpha=False).samples
+    pixels = zip(sample[::3], sample[1::3], sample[2::3], strict=True)
+    coloured = sum(max(rgb) - min(rgb) > 32 and min(rgb) < 205 for rgb in pixels)
+    return coloured * 4 >= len(sample) // 3
+
+
+def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=False):
     if page.rotation or page.first_annot or page.first_widget:
         return _fallback(page, assets, "page_has_rotation_annotations_or_widgets")
     texts = _native_text(page)
@@ -196,7 +341,7 @@ def _page_blocks(page, assets, proposals, headings):
     if not texts:
         return _fallback(page, assets, "page_has_no_native_text")
     drawings = page.get_drawings()
-    regions = _safe_regions(page, texts, proposals, _tables(page, drawings, texts))
+    regions = _safe_regions(page, texts, proposals, _tables(page, drawings, texts, preserve_images=preserve_table_images))
     if regions is None:
         return _fallback(page, assets, "unresolved_region_overlap")
     partition = _region_parts(page, texts, regions, assets)
@@ -265,17 +410,23 @@ def inspect_pdf(document):
         raise ValueError("Encrypted or copy-restricted PDFs are unsupported")
 
 
-def build_book(path, assets, *, revision, source_hash, title, default_title, language, rights, candidates):
+def build_book(path, assets, *, revision, source_hash, title, default_title, language, rights, candidates,
+               prefer_ocr=False, preserve_table_images=False, page_ranges=None):
     with pdf.open(path) as document:
         inspect_pdf(document)
+        count = document.page_count
+        if page_ranges and any(not 1 <= first <= last <= count for first, last in page_ranges):
+            raise ValueError(f"转换页码须在 1 到 {count} 之间")
+        selected = {number for first, last in (page_ranges or [(1, count)]) for number in range(first, last + 1)}
         sizes = [(page.rect.width, page.rect.height) for page in document]
         proposals = defaultdict(list)
         for engine, data in candidates:
-            for number, items in import_proposals(engine, data, sizes).items():
-                proposals[number].extend(items)
+            for number, items in import_proposals(engine, data, sizes, include_captions=prefer_ocr).items():
+                if number in selected:
+                    proposals[number].extend(items)
 
         toc = [(level, _clean(label), number) for level, label, number in document.get_toc()
-               if 1 <= number <= len(sizes) and _clean(label)]
+               if number in selected and _clean(label)]
         headings = defaultdict(set)
         for _, label, number in toc:
             headings[number].add(" ".join(label.split()).casefold())
@@ -283,12 +434,30 @@ def build_book(path, assets, *, revision, source_hash, title, default_title, lan
         pages = []
         for page in document:
             number = page.number + 1
+            if number not in selected:
+                pages.append(Page(number=number, width=page.rect.width, height=page.rect.height,
+                                  rotation=page.rotation, blocks=[], excluded=True, omissions=[OmittedRegion(
+                                      source=SourceRef(page=number, bbox=tuple(page.rect)),
+                                      reason="outside_page_range")]))
+                continue
+            omissions = []
             if page.rotation:
                 # Imported model pages use an engine-specific rotated coordinate frame.
                 proposals[number].clear()
-            blocks = _page_blocks(page, assets, proposals[number], headings[number])
+            scanned = prefer_ocr and any(
+                (pdf.Rect(item["bbox"]) & page.rect).get_area() >= page.rect.get_area() * .8
+                for item in page.get_image_info()
+            )
+            if scanned:
+                blocks = (_fallback(page, assets, "illustrated_cover_preserved") if _illustrated_cover(page)
+                          else _scan_blocks(page, assets, proposals[number], omissions))
+            else:
+                blocks = _page_blocks(page, assets, proposals[number], headings[number],
+                                      preserve_table_images=preserve_table_images)
+                if prefer_ocr and blocks[0].kind == "page" and proposals[number]:
+                    blocks = _scan_blocks(page, assets, proposals[number], omissions)
             pages.append(Page(number=number, width=page.rect.width, height=page.rect.height,
-                              rotation=page.rotation, blocks=blocks, proposals=proposals[number]))
+                              rotation=page.rotation, blocks=blocks, proposals=proposals[number], omissions=omissions))
 
         outline = []
         for level, label, number in toc:

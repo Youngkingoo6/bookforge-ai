@@ -23,10 +23,12 @@ def call(base, route, *, method="GET", data=None, headers=None, expected=200):
     return payload
 
 
-def create(base, source, rights, title, model=None, parser="native"):
+def create(base, source, rights, title, model=None, parser="ocr", *, mode=None, expected=202):
     boundary = "BookForgeAcceptance" + uuid4().hex
     chunks = []
     fields = {"rights": rights, "title": title, "parser": parser}
+    if mode is not None:
+        fields["mode"] = mode
     for name, value in fields.items():
         chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     for name, path in [("pdf_file", source), ("parser_file", model)]:
@@ -37,7 +39,7 @@ def create(base, source, rights, title, model=None, parser="native"):
                 path.read_bytes(), b"\r\n",
             ))
     chunks.append(f"--{boundary}--\r\n".encode())
-    return json.loads(call(base, "/jobs", method="POST", data=b"".join(chunks), expected=202,
+    return json.loads(call(base, "/jobs", method="POST", data=b"".join(chunks), expected=expected,
                            headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
                                     "X-BookForge-Client": "local"}))
 
@@ -69,6 +71,8 @@ def main():
     base = args.base
     assert json.loads(call(base, "/health"))["status"] == "ok"
     call(base, "/jobs", method="POST", data=b"", expected=403)
+    rejected = create(base, args.source, "OpenStax CC BY 4.0", "Unsupported parser", parser="native", expected=422)
+    assert any(item["loc"] == ["body", "parser"] for item in rejected["detail"])
     name = f"BookForge acceptance {uuid4().hex[:8]}"
     job = create(base, args.source, "OpenStax CC BY 4.0, attribution retained", name, args.model, "mineru")["id"]
     state = wait_status(base, job, "review")

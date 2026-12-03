@@ -9,36 +9,66 @@ from pathlib import Path
 import re
 import shutil
 from threading import Lock
+from time import time
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 import pymupdf as pdf
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from bookforge.convert import read_revision
+from bookforge.epub import STYLE as EPUB_STYLE, page_xhtml
 from bookforge.extract import digest_file, inspect_pdf
+from bookforge.ir import BlockId
+from bookforge.notes import margin_number_ids, note_groups
+from bookforge.review import describe_change, latest_manual_changes, review_chain
 
-from .storage import DATA, EPUBCHECK, Job, Session, initialize
-from .worker import dispatch, schedule
+from .progress import mineru_progress
+from .storage import DATA, EPUBCHECK, Job, Session, file_lock, initialize, worker_lock
+from .worker import (ADVANCED_MODEL, automatic_scan,
+                     dispatch, scan_checkpoints, scan_mode, scan_ranges, schedule)
 
-UPLOAD_LIMIT = 128 * 1024 * 1024
+MIB = 1024 * 1024
+PDF_UPLOAD_LIMIT = 1024 * MIB
+PARSER_UPLOAD_LIMIT = 128 * MIB
+REQUEST_UPLOAD_LIMIT = PDF_UPLOAD_LIMIT + PARSER_UPLOAD_LIMIT + 65536
 PDF_LOCK = Lock()
 LOGGER = logging.getLogger(__name__)
 REVISION = r"[0-9a-f]{64}"
 ACCEPTED_ASSET = re.compile(rf"{REVISION}\.(png|jpg|svg)")
+ScanMode = Literal["basic", "advanced"]
 
 
-def _mineru_available():
+def _basic_available():
     executable = os.getenv("BOOKFORGE_MINERU_BIN")
-    models = Path(os.environ.get("MINERU_HOME", Path.home() / ".cache" / "mineru"))
+    models = Path(os.environ.get("MINERU_HOME", Path.home() / ".cache" / "mineru")) / "models"
     return bool(executable and os.access(executable, os.X_OK)
-                and (models / "models/MinerU-4_models_onnx/.mineru_files.json").is_file())
+                and (models / "MinerU-4_models_onnx/.mineru_files.json").is_file())
+
+
+def _advanced_available():
+    if os.getenv("BOOKFORGE_ADVANCED_DEVICE") != "gpu" or not _basic_available():
+        return False
+    directory = Path(os.environ.get("MINERU_HOME", Path.home() / ".cache" / "mineru")) / "models" / ADVANCED_MODEL
+    try:
+        manifest = json.loads((directory / ".mineru_complete").read_text(encoding="utf-8"))
+        weights = ("MinerU2.5-Pro-2605-1.2B-Q8_0.gguf", "mmproj-MinerU2.5-Pro-2605-1.2B-Q8_0.gguf")
+        return all((directory / name).stat().st_size == manifest["files"][name] > 0 for name in weights)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _require_scan_mode(mode):
+    if mode == "advanced" and not _advanced_available():
+        raise HTTPException(422, "本机 MinerU Advanced GPU 不可用")
+    if mode == "basic" and not _basic_available():
+        raise HTTPException(422, "本机 MinerU Basic CPU 不可用")
 
 
 async def reconcile():
@@ -47,6 +77,10 @@ async def reconcile():
             await asyncio.to_thread(dispatch)
         except Exception:
             LOGGER.exception("BookForge dispatch failed")
+        try:
+            await asyncio.to_thread(_purge_deleted_projects)
+        except Exception:
+            LOGGER.exception("BookForge project cleanup failed")
         await asyncio.sleep(2)
 
 
@@ -77,7 +111,7 @@ async def local_browser_requests(request: Request, call_next):
             return JSONResponse({"detail": "此操作需要从 BookForge 本地工作台发起。"}, 403)
     if request.method == "POST":
         length = request.headers.get("content-length")
-        if length and (not length.isdigit() or int(length) > 2 * UPLOAD_LIMIT + 65536):
+        if length and (not length.isdigit() or int(length) > REQUEST_UPLOAD_LIMIT):
             return JSONResponse({"detail": "上传文件过大。"}, 413)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -87,9 +121,93 @@ async def local_browser_requests(request: Request, call_next):
 
 def _job(session, identifier, *, lock=False):
     row = session.get(Job, str(identifier), with_for_update=lock)
-    if row is None:
+    if row is None or row.status == "deleting":
         raise HTTPException(404, "作业不存在")
     return row
+
+
+def _purge_deleted_projects():
+    with Session.begin() as session:
+        rows = session.scalars(select(Job).where(Job.status == "deleting")
+                               .order_by(Job.updated_at).limit(20).with_for_update(skip_locked=True)).all()
+        for job in rows:
+            with worker_lock(job.directory, blocking=False) as acquired:
+                if not acquired and job.directory.exists():
+                    continue
+                with file_lock(job.directory / ".gpu-assist.lock", blocking=False) as idle:
+                    if not idle and job.directory.exists():
+                        continue
+                    try:
+                        shutil.rmtree(job.directory)
+                    except FileNotFoundError:
+                        if job.directory.exists():
+                            continue
+                    except OSError:
+                        LOGGER.exception("Could not remove files for project %s", job.id)
+                        continue
+            session.delete(job)
+
+
+def _published(job):
+    return job.export_key and job.status == "ready"
+
+
+def _batch_progress(checkpoints, first, last, started_at, gpu=None):
+    stage, extracted = mineru_progress(checkpoints / f"{first}-{last}.log",
+                                       started_at=started_at, batch_size=last - first + 1)
+    result = {"first": first, "last": last, "stage": stage}
+    if extracted is not None:
+        result["extracted"] = extracted
+    if gpu is not None:
+        result["gpu"] = gpu
+    return result
+
+
+def _active_batches(job, checkpoints, pending):
+    active = []
+    for first, last in pending:
+        span = f"{first}-{last}"
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            marker = json.loads((checkpoints / f"{span}.active.json").read_text(encoding="utf-8"))
+            lock = checkpoints / f"{span}.lock"
+            if marker["operation"] != job.operation or marker["started_at"] < job.updated_at or not lock.is_file():
+                continue
+            with file_lock(lock, blocking=False) as free:
+                if not free:
+                    active.append(_batch_progress(checkpoints, first, last, marker["started_at"], marker.get("gpu")))
+    return active
+
+
+def _processing_progress(job):
+    progress = {"stage": "queued" if job.status == "queued" else "processing"}
+    running = job.status == "running"
+    if running:
+        progress["elapsed_seconds"] = max(0, int(time() - job.updated_at))
+
+    scan = None
+    if automatic_scan(job) and job.pages:
+        mode = scan_mode(job)
+        checkpoints = scan_checkpoints(job.directory, mode=mode, ocr=job.parser == "ocr")
+        spans = scan_ranges(mode, job.pages, job.page_ranges)
+        pending = [(first, last) for first, last in spans
+                   if not (checkpoints / f"{first}-{last}.json").is_file()]
+        total = sum(last - first + 1 for first, last in spans)
+        completed = total - sum(last - first + 1 for first, last in pending)
+        scan = {"completed": completed, "total": total}
+        if pending:
+            first, last = pending[0]
+            if running:
+                batches = _active_batches(job, checkpoints, pending)
+                if not batches:
+                    batches = [_batch_progress(checkpoints, first, last, job.updated_at)]
+                progress.update(stage=batches[0]["stage"], batch=batches[0], batches=batches)
+            else:
+                progress["batch"] = {"first": first, "last": last}
+        elif running:
+            progress["stage"] = "preparing_preview"
+    elif running and job.action in ("prepare", "export"):
+        progress["stage"] = "preparing_preview" if job.action == "prepare" else "exporting"
+    return progress, scan
 
 
 def _view(job):
@@ -98,23 +216,56 @@ def _view(job):
         "source_sha256", "created_at", "updated_at", "revision", "pages", "error",
     )}
     result["downloads"] = []
-    if job.export_key and job.status == "ready":
+    result["page_ranges"] = job.page_ranges
+    result["scan_mode"] = scan_mode(job) if not job.has_sidecar and job.parser in ("ocr", "mineru") else None
+    if job.status in ("queued", "running"):
+        result["task_progress"], scan = _processing_progress(job)
+        if scan:
+            result["scan_progress"] = scan
+    if _published(job):
         path = job.directory / "exports" / job.export_key / "manifest.json"
         with suppress(OSError, ValueError, KeyError):
             result["downloads"] = sorted(json.loads(path.read_text())["files"])
     return result
 
 
-def _save_upload(upload, target):
-    remaining = UPLOAD_LIMIT
+def _save_upload(upload, target, *, limit, label):
+    if upload.size is not None and upload.size > limit:
+        raise HTTPException(413, f"{label}超过 {limit // MIB} MiB")
+    remaining = limit
     with target.open("xb") as output:
-        while data := upload.file.read(1024 * 1024):
+        while data := upload.file.read(MIB):
             remaining -= len(data)
             if remaining < 0:
-                raise HTTPException(413, "单个文件超过 128 MiB")
+                raise HTTPException(413, f"{label}超过 {limit // MIB} MiB")
             output.write(data)
-    if remaining == UPLOAD_LIMIT:
+    if remaining == limit:
         raise HTTPException(422, "文件为空")
+
+
+def _parse_page_ranges(value, count):
+    if not value or not value.strip():
+        return None
+    spans = []
+    for part in re.split(r"[,，、]", value):
+        match = re.fullmatch(r"\s*([0-9]+)(?:\s*[-–—]\s*([0-9]+))?\s*", part)
+        if not match:
+            raise HTTPException(422, "转换页码格式有误，请输入如 2-5,9")
+        first = int(match[1])
+        last = int(match[2] or match[1])
+        if first > last:
+            raise HTTPException(422, "转换页码的起始页不能大于结束页")
+        if not 1 <= first <= last <= count:
+            raise HTTPException(422, f"转换页码须在 1 到 {count} 之间")
+        spans.append((first, last))
+
+    merged = []
+    for first, last in sorted(spans):
+        if merged and first <= merged[-1][1] + 1:
+            merged[-1][1] = max(last, merged[-1][1])
+        else:
+            merged.append([first, last])
+    return None if merged == [[1, count]] else merged
 
 
 @app.get("/api/health")
@@ -123,48 +274,75 @@ def health():
         session.execute(text("SELECT 1"))
     if not EPUBCHECK.is_file():
         raise HTTPException(503, "EPUBCheck 不可用")
-    return {"status": "ok", "mineru_local": _mineru_available()}
+    return {"status": "ok", "mineru_local": _basic_available(), "mineru_advanced_local": _advanced_available()}
 
 
 @app.get("/api/jobs")
-def jobs(limit: int = 100):
+def jobs(limit: int = 100, q: str = Query(default="", max_length=300),
+         status: Literal["queued", "running", "review", "ready", "failed"] | None = None,
+         page: int | None = Query(default=None, ge=1), page_size: int = Query(default=10, ge=1, le=100)):
+    statement = select(Job).where(Job.status != "deleting")
+    if q.strip():
+        statement = statement.where(func.lower(Job.title).contains(q.strip().lower(), autoescape=True))
+    if status:
+        statement = statement.where(Job.status == status)
+    ordered = statement.order_by(Job.created_at.desc(), Job.id.desc())
     with Session() as session:
-        rows = session.scalars(select(Job).order_by(Job.created_at.desc()).limit(max(1, min(limit, 100))))
-        return [_view(row) for row in rows]
+        if page is None:
+            return [_view(row) for row in session.scalars(ordered.limit(max(1, min(limit, 100))))]
+        total = session.scalar(select(func.count()).select_from(statement.subquery()))
+        page = min(page, max(1, (total + page_size - 1) // page_size))
+        rows = session.scalars(ordered.offset((page - 1) * page_size).limit(page_size)).all()
+        groups = dict(session.execute(select(Job.status, func.count()).where(Job.status != "deleting")
+                                      .group_by(Job.status)).all())
+        return {"jobs": [_view(row) for row in rows], "total": total, "page": page,
+                "stats": {"total": sum(groups.values()), "processing": groups.get("queued", 0) + groups.get("running", 0),
+                          "review": groups.get("review", 0)}}
 
 
 @app.post("/api/jobs", status_code=202)
-def create_job(pdf_file: UploadFile, rights: str = Form(min_length=1, max_length=500),
+def create_job(pdf_file: UploadFile, rights: str | None = Form(default=None, min_length=1, max_length=500),
                title: str = Form(default="", max_length=300), language: str = Form(default="en"),
-               parser: Literal["native", "mineru", "marker", "paddleocr"] = Form(default="native"),
-               parser_file: UploadFile | None = None):
-    if not rights.strip() or not all(ord(char) >= 32 for char in rights) or not re.fullmatch(
-        r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", language
-    ) or len(language) > 64:
-        raise HTTPException(422, "请填写合法使用说明及有效语言标签")
+               parser: Literal["mineru", "marker", "paddleocr", "ocr"] = Form(default="ocr"),
+               parser_file: UploadFile | None = None, mode: ScanMode | None = Form(default=None),
+               page_range: str | None = Form(default=None, max_length=200)):
+    if rights is not None and (not rights.strip() or any(ord(char) < 32 for char in rights)):
+        raise HTTPException(422, "内容使用说明格式无效")
+    if len(language) > 64 or not re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", language):
+        raise HTTPException(422, "请填写有效语言标签")
     extension = Path(parser_file.filename or "").suffix.lower() if parser_file else ""
     allowed = (".zip", ".json") if parser == "mineru" else (".json",)
-    if parser_file and (parser == "native" or extension not in allowed):
+    if parser_file and (parser == "ocr" or extension not in allowed):
         raise HTTPException(422, "解析器与结果文件格式不匹配")
-    if parser != "native" and not parser_file and (parser != "mineru" or not _mineru_available()):
-        raise HTTPException(422, "请提供对应解析器的本地结果文件")
+    if not parser_file:
+        if parser not in ("ocr", "mineru"):
+            raise HTTPException(422, "请提供对应解析器的本地结果文件")
+        mode = mode or ("advanced" if _advanced_available() else "basic")
+        _require_scan_mode(mode)
     identifier = str(uuid4())
     directory = DATA / identifier
     directory.mkdir()
     try:
         path = directory / "input.pdf"
-        _save_upload(pdf_file, path)
+        _save_upload(pdf_file, path, limit=PDF_UPLOAD_LIMIT, label="PDF 文件")
         try:
             with PDF_LOCK, pdf.open(path) as document:
                 inspect_pdf(document)
+                pages = document.page_count
         except (ValueError, RuntimeError) as error:
             raise HTTPException(422, f"PDF 无法接收：{error}") from error
+        page_ranges = _parse_page_ranges(page_range, pages)
         if parser_file:
-            _save_upload(parser_file, directory / f"parser{extension}")
+            _save_upload(parser_file, directory / f"parser{extension}",
+                         limit=PARSER_UPLOAD_LIMIT, label="模型结果文件")
         job = Job(id=identifier, title=title.strip() or Path(pdf_file.filename or "Document.pdf").stem[:300],
-                  rights=rights.strip(), language=language, parser=parser, has_sidecar=bool(parser_file),
-                  source_sha256=digest_file(path))
-        schedule(job, "prepare", {"sidecar_extension": extension})
+                  rights=rights.strip() if rights is not None else "",
+                  language=language, parser=parser, has_sidecar=bool(parser_file),
+                  source_sha256=digest_file(path), pages=pages)
+        payload = {"sidecar_extension": extension} if parser_file else {"scan_mode": mode}
+        if page_ranges is not None:
+            payload["page_ranges"] = page_ranges
+        schedule(job, "prepare", payload)
         with Session.begin() as session:
             session.add(job)
     except Exception:
@@ -179,6 +357,32 @@ def job_info(identifier: UUID):
         return _view(_job(session, identifier))
 
 
+def _mark_projects_for_deletion(ids):
+    with Session.begin() as session:
+        rows = session.scalars(select(Job).where(Job.id.in_(ids)).order_by(Job.id).with_for_update()).all()
+        if any(job.status not in ("review", "ready", "failed", "deleting") for job in rows):
+            raise HTTPException(409, "选中的项目仍有正在处理的任务，请等待完成后再删除")
+        for job in rows:
+            job.status = "deleting"
+
+
+class ProjectDeletion(BaseModel):
+    ids: list[UUID] = Field(min_length=1)
+
+
+@app.post("/api/jobs/batch-delete", status_code=202)
+def delete_projects(body: ProjectDeletion):
+    ids = list(dict.fromkeys(str(identifier) for identifier in body.ids))
+    _mark_projects_for_deletion(ids)
+    return {"ids": ids}
+
+
+@app.delete("/api/jobs/{identifier}", status_code=202)
+def delete_project(identifier: UUID):
+    _mark_projects_for_deletion([str(identifier)])
+    return {"id": str(identifier)}
+
+
 def _current_book(job):
     if not job.revision:
         raise HTTPException(409, "解析完成后可查看内容")
@@ -188,6 +392,11 @@ def _current_book(job):
         raise HTTPException(409, "修订文件无法读取，请重新解析") from error
 
 
+def _require_selected_page(job, number):
+    if job.page_ranges and not any(first <= number <= last for first, last in job.page_ranges):
+        raise HTTPException(404, "该页不在项目的转换范围内")
+
+
 @app.get("/api/jobs/{identifier}/book")
 def book_info(identifier: UUID):
     with Session() as session:
@@ -195,24 +404,52 @@ def book_info(identifier: UUID):
     book, _ = _current_book(job)
     return {"revision": book.revision, "parent_revision": book.parent_revision,
             "outline": book.outline,
-            "pages": [{"number": p.number, "fallback": any(b.kind == "page" for b in p.blocks)}
-                      for p in book.pages]}
+            "pages": [{"number": p.number, "width": p.width, "height": p.height, "excluded": p.excluded,
+                       "fallback": any(b.kind == "page" for b in p.blocks)}
+                      for p in book.pages if not p.outside_page_range]}
 
 
 @app.get("/api/jobs/{identifier}/pages/{number}")
 def page_info(identifier: UUID, number: int):
     with Session() as session:
         job = _job(session, identifier)
+    _require_selected_page(job, number)
     book, _ = _current_book(job)
     if not 1 <= number <= len(book.pages):
         raise HTTPException(404, "页面不存在")
-    return book.pages[number - 1]
+    page = book.pages[number - 1]
+    return {**page.model_dump(mode="json"),
+            "note_groups": [[block.id for block in group] for group in note_groups(page)],
+            "margin_numbers": list(margin_number_ids(page))}
+
+
+@app.get("/api/jobs/{identifier}/pages/{number}/history")
+def page_history(identifier: UUID, number: int):
+    with Session() as session:
+        job = _job(session, identifier)
+    _require_selected_page(job, number)
+    if not job.revision or not 1 <= number <= (job.pages or 0):
+        raise HTTPException(404, "页面不存在")
+    chain = review_chain(job.directory, job.revision)
+    return {"revision": job.revision,
+            "changes": [describe_change(record) for record in latest_manual_changes(chain, number)]}
+
+
+@app.get("/api/jobs/{identifier}/history")
+def book_history(identifier: UUID):
+    with Session() as session:
+        job = _job(session, identifier)
+    if not job.revision:
+        raise HTTPException(404, "项目尚无可复核版本")
+    chain = review_chain(job.directory, job.revision)
+    return {"revision": job.revision, "changes": [describe_change(record) for record in latest_manual_changes(chain)]}
 
 
 @app.get("/api/jobs/{identifier}/pages/{number}/original")
 def page_picture(identifier: UUID, number: int):
     with Session() as session:
         job = _job(session, identifier)
+    _require_selected_page(job, number)
     book, _ = _current_book(job)
     if not 1 <= number <= len(book.pages):
         raise HTTPException(404, "页面不存在")
@@ -221,6 +458,17 @@ def page_picture(identifier: UUID, number: int):
         scale = min(2, 1600 / page.rect.width, 2000 / page.rect.height)
         pixels = page.get_pixmap(matrix=pdf.Matrix(scale, scale)).tobytes("png")
     return Response(pixels, media_type="image/png", headers={"Cache-Control": "private, max-age=60"})
+
+
+@app.get("/api/jobs/{identifier}/pages/{number}/epub-source")
+def epub_source(identifier: UUID, number: int):
+    with Session() as session:
+        job = _job(session, identifier)
+    _require_selected_page(job, number)
+    book, _ = _current_book(job)
+    if not 1 <= number <= len(book.pages):
+        raise HTTPException(404, "页面不存在")
+    return {"revision": book.revision, "xhtml": page_xhtml(book, book.pages[number - 1]), "css": EPUB_STYLE}
 
 
 @app.get("/api/jobs/{identifier}/assets/{name}")
@@ -242,11 +490,52 @@ class ExportRequest(BaseModel):
     kindle: bool = True
 
 
+class TextCorrection(BaseModel):
+    block: BlockId
+    text: str = Field(min_length=1, max_length=30000)
+
+
+class LineDeletion(BaseModel):
+    block: BlockId
+    start: int = Field(ge=0)
+    end: int = Field(ge=1)
+
+
+class SourceCrop(BaseModel):
+    block: BlockId | None = None
+    before: BlockId | None = None
+    bbox: tuple[float, float, float, float] | None = None
+    label: str | None = Field(default=None, min_length=1, max_length=300)
+
+    @model_validator(mode="after")
+    def valid_target(self):
+        if (self.block and self.before) or (not self.block and self.bbox is None):
+            raise ValueError("Choose an existing block or provide a rectangle for the new crop")
+        return self
+
+
+class NoteAction(BaseModel):
+    block: BlockId
+    action: Literal["up", "down", "delete"]
+
+
 class ReviewRequest(BaseModel):
     revision: str = Field(pattern=rf"^{REVISION}$")
     page: int = Field(ge=1)
     order: list[str] | None = None
     use_source_image: bool = False
+    text_edit: TextCorrection | None = None
+    line_delete: LineDeletion | None = None
+    source_crops: list[SourceCrop] | None = Field(default=None, min_length=1, max_length=20)
+    excluded: bool | None = None
+    page_source: str | None = Field(default=None, min_length=1, max_length=2_000_000)
+    note_action: NoteAction | None = None
+
+
+class UndoRequest(BaseModel):
+    revision: str = Field(pattern=rf"^{REVISION}$")
+    page: int = Field(ge=1)
+    change: str = Field(pattern=rf"^{REVISION}$")
 
 
 def _queue_review_action(identifier, action, payload):
@@ -254,15 +543,24 @@ def _queue_review_action(identifier, action, payload):
         job = _job(session, identifier, lock=True)
         if job.status not in ("review", "ready", "failed") or job.revision != payload["revision"]:
             raise HTTPException(409, "作业仍在处理，或复核版本已更新")
+        if action in ("review", "undo"):
+            _require_selected_page(job, payload["page"])
         schedule(job, action, payload)
     return _view(job)
 
 
 @app.post("/api/jobs/{identifier}/review", status_code=202)
 def review(identifier: UUID, body: ReviewRequest):
-    if (body.order is None) == (not body.use_source_image):
+    if sum((body.order is not None, body.use_source_image, body.text_edit is not None, bool(body.source_crops),
+            body.excluded is not None, body.page_source is not None, body.note_action is not None,
+            body.line_delete is not None)) != 1:
         raise HTTPException(422, "请选择一种复核操作")
     return _queue_review_action(identifier, "review", body.model_dump())
+
+
+@app.post("/api/jobs/{identifier}/undo", status_code=202)
+def undo(identifier: UUID, body: UndoRequest):
+    return _queue_review_action(identifier, "undo", body.model_dump())
 
 
 @app.post("/api/jobs/{identifier}/export", status_code=202)
@@ -280,6 +578,24 @@ def retry(identifier: UUID):
     return _view(job)
 
 
+class ScanRequest(BaseModel):
+    mode: ScanMode | None = None
+
+
+@app.post("/api/jobs/{identifier}/ocr", status_code=202)
+def recognize_scanned_project(identifier: UUID, body: ScanRequest | None = None):
+    mode = body.mode if body and body.mode else ("advanced" if _advanced_available() else "basic")
+    _require_scan_mode(mode)
+    with Session.begin() as session:
+        job = _job(session, identifier, lock=True)
+        if job.status not in ("review", "ready", "failed"):
+            raise HTTPException(409, "请等待当前处理结束")
+        job.parser = "ocr"
+        job.has_sidecar = False
+        schedule(job, "prepare", {"scan_mode": mode})
+    return _view(job)
+
+
 @app.get("/api/jobs/{identifier}/download/{name}")
 def download(identifier: UUID, name: str):
     with Session() as session:
@@ -291,7 +607,7 @@ def download(identifier: UUID, name: str):
         else:
             path = job.directory / "revisions" / book.revision / name
         return FileResponse(path, filename=name)
-    if name not in ("book.epub", "book.azw3", "epubcheck.txt", "calibre.txt") or job.status != "ready":
+    if name not in ("book.epub", "book.azw3", "epubcheck.txt", "calibre.txt") or not _published(job):
         raise HTTPException(404, "文件未发布")
     directory = job.directory / "exports" / job.export_key
     try:

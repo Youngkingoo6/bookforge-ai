@@ -48,16 +48,30 @@ class Job(Base):
     def directory(self):
         return DATA / self.id
 
+    @property
+    def page_ranges(self):
+        return (self.payload or {}).get("page_ranges")
+
 
 @contextmanager
-def worker_lock(directory, *, blocking=True):
-    with (directory / ".worker.lock").open("a") as lock:
+def file_lock(path, *, blocking=True, shared=False):
+    try:
+        lock = path.open("a")
+    except FileNotFoundError:
+        yield False
+        return
+    with lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+            fcntl.flock(lock, mode | (0 if blocking else fcntl.LOCK_NB))
         except BlockingIOError:
             yield False
             return
         yield True
+
+
+def worker_lock(directory, *, blocking=True):
+    return file_lock(directory / ".worker.lock", blocking=blocking)
 
 
 def initialize():
