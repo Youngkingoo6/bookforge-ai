@@ -16,7 +16,7 @@ from bookforge.review import active_page_changes, describe_change, latest_manual
 from bookforge.extract import _scan_blocks, digest_file, scan_text
 from bookforge.ir import Asset, Block, Book, Page, Proposal, SourceRef
 from bookforge.notes import classify_margin_notes, note_groups
-from bookforge.scan_layout import _same_row_layout, apply_scanned_layout, page_structure, survey_panel_repairs
+from bookforge.scan_layout import page_structure, survey_panel_crops
 
 ROOT = Path(__file__).resolve().parents[1]
 JAR = ROOT / ".tools/epubcheck-5.4.0/epubcheck.jar"
@@ -60,7 +60,7 @@ class CoreAcceptance(unittest.TestCase):
                 self.assertIn("EPUB/p2.xhtml", archive.namelist())
                 self.assertIn(b'p2.xhtml#page-2', archive.read("EPUB/nav.xhtml"))
 
-    def test_survey_panel_keeps_graph_and_credit_and_rejoins_adjacent_prose(self):
+    def test_survey_crop_keeps_graph_and_credit_while_excluding_adjacent_prose(self):
         def text_block(index, box, text):
             return Block(id=f"p1-{index}", kind="text", text=text,
                          sources=[SourceRef(page=1, bbox=box)])
@@ -79,12 +79,10 @@ class CoreAcceptance(unittest.TestCase):
             text_block(6, (40, 246, 350, 268), "participants respond to incentives."),
             text_block(7, (40, 270, 350, 290), "Here is the next paragraph."),
         ])
-        patch = survey_panel_repairs(page)
-        self.assertEqual(patch["source_crops"][0]["cover"], ["p1-3", "p1-4", "p1-5"])
-        self.assertEqual(patch["join_text"], [["p1-1", "p1-6"]])
-        self.assertEqual(patch["prefix"], ["p1-1", "p1-2", "p1-7"])
+        crops = survey_panel_crops(page)
+        self.assertEqual(crops[0]["cover"], ["p1-3", "p1-4", "p1-5"])
         page.blocks.insert(2, text_block(8, (220, 147, 310, 174), "Unrelated overlapping text"))
-        self.assertEqual(survey_panel_repairs(page), {})
+        self.assertEqual(survey_panel_crops(page), [])
 
     def test_scan_restores_round_list_marks_without_changing_printed_dashes(self):
         with TemporaryDirectory() as tmp, pdf.open() as document:
@@ -227,13 +225,12 @@ class CoreAcceptance(unittest.TestCase):
             block(11, "术语：页末释义", (38, 355, 114, 399), annotation="margin"),
         ]
         page = Page(number=1, width=477, height=691, rotation=0, blocks=blocks)
-        apply_scanned_layout(page)
-        self.assertEqual([block.id for block in page.blocks], [f"p1-{i}" for i in range(1, 12)])
-        self.assertEqual([block.layout for block in page.blocks[:7]],
-                         ["column-left"] * 2 + ["column-right"] * 3 + ["section-title", None])
+        rows = page_structure(page).rows
+        self.assertEqual(rows[0], [["p1-1", "p1-2"], ["p1-3", "p1-4", "p1-5"]])
+        self.assertEqual(rows[1], [["p1-6"]])
         self.assertEqual([[block.id for block in group] for group in note_groups(page)], [["p1-11"]])
 
-    def test_article_banner_keeps_the_icon_and_label_in_the_first_column(self):
+    def test_proportional_row_uses_each_box_original_width(self):
         image_source = SourceRef(page=1, bbox=(41, 413, 82, 456))
         image = Block(id="p1-1", kind="image", sources=[image_source],
                       asset=Asset(sha256="0" * 64, media_type="image/png", source=image_source, method="render"))
@@ -253,16 +250,15 @@ class CoreAcceptance(unittest.TestCase):
         book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="zh",
                     rights="Original test fixture", pages=[page])
 
+        self.assertEqual(page_structure(page).rows, [[["p1-1"], ["p1-2"], ["p1-3"]], [["p1-4"]]])
         dom = ET.fromstring(page_xhtml(book, page))
-        banner = dom.find(".//*[@class='article-banner']")
-        self.assertEqual([[child.get("id") for child in column] for column in banner],
-                         [["p1-1", "p1-2"], ["p1-3"]])
-        self.assertEqual(banner[1][0].text, "家庭经济学")
+        row = dom.find(".//*[@class='page-band']")
+        self.assertEqual(len(row), 3)
+        self.assertIn("width:8.488613%", row[0].get("style"))
+        self.assertEqual(row[2][0][0].text, "家庭经济学")
 
-        page.blocks[-1].sources = [SourceRef(page=1, bbox=(253, 447, 316, 460))]
-        dom = ET.fromstring(page_xhtml(book, page))
-        self.assertEqual(len(dom.find(".//*[@class='article-banner']")[1]), 0)
-        self.assertIsNotNone(dom.find(".//*[@id='p1-3']"))
+        page.blocks[-1].sources = [SourceRef(page=1, bbox=(253, 457, 316, 470))]
+        self.assertEqual(page_structure(page).rows[1], [["p1-3"]])
 
     def test_news_logo_is_preserved_as_an_image_in_a_different_book(self):
         with TemporaryDirectory() as tmp, pdf.open() as document:
@@ -281,25 +277,9 @@ class CoreAcceptance(unittest.TestCase):
             page = Page(number=1, width=420, height=620, rotation=0, blocks=blocks, proposals=candidates)
             book = Book(revision="0" * 64, source_sha256="1" * 64, title="Another book", language="en",
                         rights="Original test fixture", pages=[page])
-            banner = ET.fromstring(page_xhtml(book, page)).find(".//*[@class='article-banner']")
-            self.assertIsNotNone(banner[0].find(".//{*}img"))
-            self.assertEqual(banner[1][0].text, "A separate example")
-
-    def test_same_row_layout_checks_overlap_before_spacing(self):
-        left = (10, 20, 30, 40)
-        cases = [
-            ((34, 25, 54, 45), "inline"),
-            ((46, 25, 66, 45), "columns"),
-            ((35, 20, 55, 40), None),
-            ((29, 20, 49, 40), None),
-            ((34, 39, 54, 59), "inline"),
-            ((46, 1, 66, 21), "columns"),
-            ((46, 40, 66, 60), None),
-            ((46, 0, 66, 19), None),
-        ]
-        for right, expected in cases:
-            with self.subTest(right=right):
-                self.assertEqual(_same_row_layout(left, right, 100), expected)
+            row = ET.fromstring(page_xhtml(book, page)).find(".//*[@class='page-band']")
+            self.assertIsNotNone(row[0].find(".//{*}img"))
+            self.assertEqual(row[-1][0][0].text, "A separate example")
 
     def test_column_intro_uses_source_geometry_before_top_aligning_columns(self):
         intro = "Choose from the local and international resource options below"
@@ -315,22 +295,10 @@ class CoreAcceptance(unittest.TestCase):
         book = Book(revision="0" * 64, source_sha256="1" * 64, title="Resource guide", language="en",
                     rights="Original test fixture", pages=[page])
 
-        body = ET.fromstring(page_xhtml(book, page)).find("{*}body")
-        self.assertEqual(body[1].get("id"), "p1-1")
-        self.assertEqual(body[1].text, intro)
-        self.assertEqual([[item.get("id") for item in cell] for cell in body[2].findall(".//{*}td")],
-                         [["p1-2"], ["p1-3"]])
+        self.assertEqual(page_structure(page).rows, [[["p1-1"]], [["p1-2"], ["p1-3"]]])
         page.structure = page_structure(page)
-        self.assertEqual(page.structure.column_intros, ["p1-1"])
         reloaded = Page.model_validate_json(page.model_dump_json())
         self.assertEqual(page_xhtml(book, reloaded), page_xhtml(book, page))
-        page.structure = None
-
-        for bbox in [(265, 432, 430, 459), (265, 475, 430, 500), (230, 470, 430, 495)]:
-            with self.subTest(right_bbox=bbox):
-                page.blocks[2].sources = [SourceRef(page=1, bbox=bbox)]
-                body = ET.fromstring(page_xhtml(book, page)).find("{*}body")
-                self.assertEqual(body[1].find(".//{*}td")[0].get("id"), "p1-1")
 
     def test_page_layout_keeps_columns_captions_and_notes_at_different_page_sizes(self):
         def make_page(x_scale, y_scale):
@@ -352,18 +320,12 @@ class CoreAcceptance(unittest.TestCase):
                                    asset=Asset(sha256="0" * 64, media_type="image/png", source=figure, method="render")))
             return Page(number=1, width=500*x_scale, height=700*y_scale, rotation=0, blocks=blocks)
 
-        for x_scale, y_scale in ((1, 1), (.45, .30), (1.5, 2)):
+        expected = page_structure(make_page(1, 1)).rows
+        self.assertEqual(expected[0], [["p1-1", "p1-3"], ["p1-2", "p1-4"]])
+        self.assertEqual(expected[-1], [["p1-7", "p1-8"], ["p1-6"]])
+        for x_scale, y_scale in ((.45, .30), (1.5, 2)):
             with self.subTest(x_scale=x_scale, y_scale=y_scale):
-                page = make_page(x_scale, y_scale)
-                original_sources = {block.id: block.sources for block in page.blocks}
-                apply_scanned_layout(page)
-                self.assertEqual([(b.id, b.layout) for b in page.blocks[:4]], [
-                    ("p1-1", "column-left"), ("p1-3", "column-left"),
-                    ("p1-2", "column-right"), ("p1-4", "column-right"),
-                ])
-                self.assertEqual(next(b for b in page.blocks if b.id == "p1-5").caption_for, "p1-9")
-                self.assertEqual(page_structure(page).note_groups, [["p1-7", "p1-8"]])
-                self.assertEqual({block.id: block.sources for block in page.blocks}, original_sources)
+                self.assertEqual(page_structure(make_page(x_scale, y_scale)).rows, expected)
 
     def test_section_icons_are_paired_by_original_coordinates(self):
         def pair(number, image_box, title_box, label):
@@ -386,12 +348,9 @@ class CoreAcceptance(unittest.TestCase):
         book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="zh",
                     rights="Original test fixture", pages=[page])
 
-        dom = ET.fromstring(page_xhtml(book, page))
-        rows = dom.findall(".//*[@class='section-heading']")
-        self.assertEqual([[child.get("id") for child in row] for row in rows], [["p1-1", "p1-2"], ["p1-3", "p1-4"]])
-        self.assertEqual([row[1].text for row in rows], ["学生资源", "教师资源"])
-        self.assertEqual([row[1].get("role") for row in rows], ["heading", "heading"])
-        self.assertIsNotNone(dom.find(".//{*}body/{*}h1[@id='p1-6']"))
+        self.assertEqual(page_structure(page).rows,
+                         [[["p1-1"], ["p1-2"]], [["p1-3"], ["p1-4"]], [["p1-5"]], [["p1-6"]]])
+        self.assertIn("另起的标题", page_xhtml(book, page))
 
     def test_paired_header_uses_overlap_of_two_line_stacks(self):
         rows = [
@@ -409,18 +368,13 @@ class CoreAcceptance(unittest.TestCase):
         book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="zh",
                     rights="Original test fixture", pages=[page])
 
+        self.assertEqual(page_structure(page).rows, [[["p1-1"], ["p1-2", "p1-3"], ["p1-4"]]])
         dom = ET.fromstring(page_xhtml(book, page))
-        row = dom.find(".//*[@class='paired-header']")
-        self.assertEqual([[child.get("id") for child in side] for side in row],
-                         [["p1-2", "p1-3"], ["p1-4"]])
-        self.assertEqual(row[1][0].text.splitlines(), ["第10版", "10th Edition"])
+        self.assertEqual(dom.find(".//*[@id='p1-4']").text.splitlines(), ["第10版", "10th Edition"])
+        page.blocks[-1].sources = [SourceRef(page=1, bbox=(388.48, 83, 453.07, 116.85))]
+        self.assertEqual(page_structure(page).rows[-1], [["p1-4"]])
 
-        shifted = SourceRef(page=1, bbox=(388.48, 83, 453.07, 116.85))
-        page.blocks[-1].sources = [shifted]
-        page.proposals[-1].source = shifted
-        self.assertNotIn('class="paired-header"', page_xhtml(book, page))
-
-    def test_imprint_title_layout_preserves_source_edits(self):
+    def test_imprint_remains_one_plain_text_block_and_is_editable(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             source, work = root / "source.pdf", root / "job"
@@ -433,16 +387,13 @@ class CoreAcceptance(unittest.TestCase):
                      publisher.id: {"text": "出版发行 示例"}}
             book = refine_book(work, initial.revision, {1: {"edits": edits}}, recover_regions=False)
             xhtml = page_xhtml(book, book.pages[0])
-            row = ET.fromstring(xhtml).find(".//*[@class='imprint-row']")
-            self.assertEqual("".join(row.itertext()), title_text)
-            publisher_row = ET.fromstring(xhtml).find(f".//*[@id='{publisher.id}']")
-            self.assertEqual("".join(publisher_row.find(".//*[@class='imprint-label']").itertext()), "出版发行")
-            self.assertEqual(publisher_row.find(".//*[@class='imprint-value']").text, "示例")
+            dom = ET.fromstring(xhtml)
+            row = dom.find(f".//*[@id='{title.id}']")
+            self.assertEqual(row.text, title_text)
+            self.assertEqual(len(row), 0)
+            self.assertEqual(dom.find(f".//*[@id='{publisher.id}']").text, "出版发行 示例")
             changed = revise(work, book.revision, 1, page_source=xhtml.replace("A &amp; B", "B &amp; C"))
             self.assertEqual(changed.pages[0].blocks[1].text, "书　名  B & C")
-            regular = revise(work, changed.revision, 1, text_edit={"block": isbn.id, "text": "普通正文"})
-            self.assertEqual(regular.pages[0].structure.imprint_fields, {})
-            self.assertNotIn('class="imprint-row"', page_xhtml(regular, regular.pages[0]))
 
     def test_reflow_keeps_the_shared_left_edge_of_contact_lines(self):
         rows = [
@@ -459,9 +410,9 @@ class CoreAcceptance(unittest.TestCase):
                     rights="Original test fixture", pages=[page])
 
         dom = ET.fromstring(page_xhtml(book, page))
-        self.assertEqual([dom.find(f".//*[@id='p1-{index}']").get("style") for index in (1, 2, 3)],
-                         ["text-align:left"] * 3)
-        self.assertEqual(dom.find(".//*[@id='p1-4']").get("style"), "text-align:center")
+        lanes = dom.findall(".//*[@class='page-lane']")
+        self.assertEqual([lane.get("style").split(";")[0] for lane in lanes[:3]],
+                         ["margin-left:15.000000%", "margin-left:15.000000%", "margin-left:15.200000%"])
         page.blocks[1].style = "text-align:right"
         self.assertEqual(ET.fromstring(page_xhtml(book, page)).find(".//*[@id='p1-2']").get("style"),
                          "text-align:right")
@@ -494,10 +445,9 @@ class CoreAcceptance(unittest.TestCase):
                                    "sources": [{"page": 1, "bbox": [340, 100+serial*14, 405, 112+serial*14]}]}
             sample = refine_book(work, book.revision, {1: {"edits": edits}}, recover_regions=False)
             parsed = ET.fromstring(page_xhtml(sample, sample.pages[0]))
-            self.assertEqual(len(parsed.findall(".//{*}table[@class='layout-columns cols-3']//{*}td")), 3)
-            note = parsed.find(".//{*}div[@class='note-margin note-entry']")
-            self.assertEqual([item.get("id") for item in note], [blocks[3].id, blocks[4].id])
-            self.assertEqual("".join(note.itertext()), "Term: The definition.")
+            self.assertEqual([parsed.find(f".//*[@id='{block.id}']").text for block in blocks[3:]],
+                             ["Term:", "The definition."])
+            self.assertEqual(sample.pages[0].structure.note_groups, [[blocks[3].id, blocks[4].id]])
 
     def test_reading_order_sources_and_review_history(self):
         with TemporaryDirectory() as tmp:
@@ -656,14 +606,14 @@ class CoreAcceptance(unittest.TestCase):
             xhtml = page_xhtml(arranged, arranged.pages[0])
             ns = {"h": "http://www.w3.org/1999/xhtml"}
             tree = ET.fromstring(xhtml)
-            self.assertIsNotNone(tree.find('.//h:div[@class="section-heading divided"]/h:p[@role="heading"]', ns))
-            cells = tree.findall('.//h:table[@class="layout-columns"]/h:tbody/h:tr/h:td', ns)
-            self.assertEqual([[p.text for p in cell] for cell in cells], [EXPECTED[1:3], EXPECTED[3:]])
-            changed = xhtml.replace('<p id="p1-4">Right first.', '<p id="p1-4" style="text-align:center">Right edited.')
+            self.assertEqual(tree.find('.//h:h1[@id="p1-1"]', ns).text, EXPECTED[0])
+            self.assertEqual(arranged.pages[0].structure.rows[1], [["p1-2", "p1-3"], ["p1-4", "p1-5"]])
+            changed = xhtml.replace('<p id="p1-4" class="flow-text">Right first.',
+                                    '<p id="p1-4" class="flow-text" style="text-align:center">Right edited.')
             edited = revise(work, arranged.revision, 1, page_source=changed)
             self.assertIn("Right edited.", page_xhtml(edited, edited.pages[0]))
             with self.assertRaises(ValueError):
-                revise(work, arranged.revision, 1, page_source=changed.replace("<td>", "<td onclick=\"invalid()\">", 1))
+                revise(work, arranged.revision, 1, page_source=changed.replace('class="page-lane"', 'class="page-lane" onclick="invalid()"', 1))
             reverted = undo_change(work, edited.revision, 1, arranged.revision)
             self.assertEqual([block.layout for block in reverted.pages[0].blocks], [None] * 5)
             self.assertIn("Right edited.", page_xhtml(reverted, reverted.pages[0]))
@@ -727,11 +677,10 @@ class CoreAcceptance(unittest.TestCase):
             dom = ET.fromstring(xhtml)
             self.assertEqual(book.outline[0].source, book.pages[0].blocks[0].sources[0])
             self.assertEqual(dom.find(".//{*}strong").text, "title")
-            self.assertEqual(dom.find(".//{*}span[@class='toc-number']").text, "004")
-            self.assertEqual(dom.find(".//{*}span[@class='toc-label']").text, "A long contents entry\nwith a second line")
-            self.assertEqual(dom.find(".//*[@id='p1-3']").get("class"), "note-footnote")
-            edited = revise(work, book.revision, 1, page_source=xhtml.replace(">004</span>", ">005</span>"))
-            self.assertIn('class="toc-number">005<', page_xhtml(edited, edited.pages[0]))
+            self.assertEqual(dom.find(".//*[@id='p1-2']").text, "A long contents entry\nwith a second line 004")
+            self.assertEqual(dom.find(".//*[@id='p1-3']").get("class"), "flow-text")
+            edited = revise(work, book.revision, 1, page_source=xhtml.replace("second line 004", "second line 005"))
+            self.assertIn("second line 005", page_xhtml(edited, edited.pages[0]))
 
     def test_page_notes_footer_and_joined_paragraph_order(self):
         with TemporaryDirectory() as tmp:
@@ -749,10 +698,11 @@ class CoreAcceptance(unittest.TestCase):
             self.assertEqual(merged.text, leading.text + following.text)
             self.assertEqual(merged.sources, leading.sources + following.sources)
             xhtml = page_xhtml(book, book.pages[0])
-            self.assertLess(xhtml.index(f'id="{merged.id}"'), xhtml.index('class="page-notes"'))
-            self.assertLess(xhtml.index('class="page-notes"'), xhtml.index('class="printed-footer"'))
+            self.assertNotIn('class="page-notes"', xhtml)
+            self.assertNotIn('class="printed-footer"', xhtml)
             dom = ET.fromstring(xhtml)
-            self.assertIsNotNone(dom.find(".//{*}footer/{*}div[@class='folio-number']/{*}p[@id='p1-5']"))
+            for block in book.pages[0].blocks:
+                self.assertIsNotNone(dom.find(f".//*[@id='{block.id}']"))
 
     def test_copy_restricted_pdf_is_rejected(self):
         with TemporaryDirectory() as tmp:

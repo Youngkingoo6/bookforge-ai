@@ -1,97 +1,25 @@
 """Deterministic EPUB3 export for BookIR revisions."""
 
 from dataclasses import dataclass, field
-from collections import defaultdict
 from html import escape
-from itertools import groupby
 from pathlib import Path
 import re
-from statistics import median
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from .extract import digest_file
-from .ir import COLUMN_LAYOUTS, SECTION_TITLES
-from .notes import note_groups
-from .scan_layout import page_structure
+from .scan_layout import page_structure, relative_box
 
-STYLE = """body { font-family: serif; line-height: 1.55; margin: 5%; }
-h1, h2 { text-align: left; line-height: 1.25; }
-p { margin: .35em 0; }
-p[role="heading"] { font-size: 1.12em; font-weight: bold; margin: .65em 0 .35em; }
-figure { margin: .85em 0; }
-img { max-width: 100%; height: auto; }
-img.page { width: 100%; }
-table { border-collapse: collapse; width: 100%; }
+STYLE = """body { font-family: serif; line-height: 1.45; margin: 0; }
+.page-band { display: flex; align-items: flex-start; }
+.page-lane { flex: none; min-width: 0; }
+.page-item { min-width: 0; box-sizing: border-box; overflow-wrap: anywhere; }
+.page-item > * { margin: 0; max-width: 100%; }
+.flow-text { white-space: pre-wrap; }
+h1.flow-text { font-size: 1.2em; line-height: 1.25; }
+figure img { display: block; width: 100%; height: auto; }
+table { border-collapse: collapse; width: 100%; table-layout: fixed; }
 td { border: 1px solid #777; padding: .3em; }
-.flow-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.paired-header { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start; column-gap: .6em; font-size: min(1em, 5.8vw); margin: .35em 0; white-space: pre; }
-.paired-header > div:last-child { text-align: right; }
-.paired-header p { margin: 0; }
-.article-banner { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center;
-  column-gap: .9em; margin: 1.4em 0 .4em; break-inside: avoid; break-after: avoid; font-size: min(1em, 5.3vw); }
-.article-banner-label { display: flex; align-items: center; gap: .45em; min-width: 0; }
-.article-banner-label figure { flex: 0 0 1.55em; margin: 0; }
-.article-banner-label img { display: block; width: 100%; }
-.article-banner p[role="heading"] { margin: 0; font-size: 1.1em; text-align: left; line-height: 1.25; }
-.imprint-row { display: grid; grid-template-columns: 5em minmax(0, 1fr); column-gap: .8em; white-space: normal; }
-.imprint-label { display: flex; justify-content: space-between; align-self: start; }
-.imprint-value { grid-column: 2; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.flow-art img { display: block; width: 100%; }
-.section-heading { margin-top: 1.4em; page-break-inside: avoid; break-after: avoid; }
-.section-heading.divided { border-top: 1px dashed currentColor; padding-top: 1.3em; margin-top: 1.3em; }
-.section-heading figure, .section-heading [role="heading"] { display: inline-block; vertical-align: middle; }
-.section-heading figure { width: 1.35em; margin: 0 .45em 0 0; }
-.section-heading figure > img { display: block; }
-.section-heading [role="heading"] { font-size: 1.12em; font-weight: bold; margin: .15em 0; max-width: 85%; }
-.layout-columns { table-layout: fixed; margin-top: .35em; }
-.section-heading.divided ~ .layout-columns { width: 95%; margin-left: 5%; }
-.layout-columns > tbody > tr > td { width: 50%; border: 0; padding: 0 .55em 0 0; vertical-align: top; overflow-wrap: anywhere; }
-.layout-columns > tbody > tr > td + td { padding: 0 0 0 .55em; }
-.layout-columns.cols-3 > tbody > tr > td { width: 33.33%; }
-.toc-lines { display: table; width: 100%; table-layout: fixed; }
-.toc-line { display: table-row; }
-.toc-label, .toc-number { display: table-cell; vertical-align: bottom; }
-.toc-label { white-space: pre-line; overflow-wrap: anywhere; }
-.toc-number { width: 2.8em; padding-left: .3em; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.note-margin { font-size: .82em; }
-.note-footnote { font-size: .78em; }
-.note-footnote img { width: 82%; }
-.page-notes { border-top: 1px solid #999; margin-top: 1.2em; padding-top: .3em; }
-.page-notes .note-margin, .note-entry .flow-text { white-space: normal; }
-.note-entry { margin: .35em 0; }
-.printed-footer { display: table; width: 100%; table-layout: fixed; margin-top: 1em; font-size: .82em; }
-.folio-label, .folio-number { display: table-cell; vertical-align: bottom; }
-.folio-number { text-align: right; font-variant-numeric: tabular-nums; }
-.folio-label + .folio-number { width: 4em; }
-.book-figure { page-break-inside: avoid; break-inside: avoid; margin-bottom: .85em; }
-.book-figure figure { margin: .65em 0 .2em; }
-.figure-caption { font-size: .82em; margin: .15em 0; }
-html body { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; }
-.book-figure, figure, .page-notes { display: flex; flex-direction: column; min-width: 0; }
-figure { align-items: flex-start; }
-.section-heading { display: flex; align-items: center; }
-@supports (display: grid) {
-  .layout-columns, .layout-columns > tbody { display: block; }
-  .layout-columns > tbody > tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1.1em; }
-  .layout-columns.cols-3 > tbody > tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .layout-columns > tbody > tr > td, .layout-columns > tbody > tr > td + td, .layout-columns.cols-3 > tbody > tr > td {
-    display: block; width: auto; min-width: 0; padding: 0;
-  }
-  .toc-lines { display: block; }
-  .toc-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
-  .printed-footer { display: flex; align-items: end; }
-  .folio-number { margin-left: auto; }
-}
-@media (max-width: 26em) {
-  .layout-columns, .layout-columns > tbody, .layout-columns > tbody > tr,
-  .layout-columns > tbody > tr > td, .layout-columns.cols-3 > tbody > tr > td { display: block; width: auto; }
-  .section-heading.divided ~ .layout-columns { width: auto; margin-left: 0; }
-  .layout-columns > tbody > tr > td, .layout-columns > tbody > tr > td + td { padding: 0; }
-  .layout-columns > tbody > tr > td + td { margin-top: 1em; }
-}
 """
-CENTER_ALIGNMENT_TOLERANCE = .11  # Applied to the sum of the normalized left and right edges.
 CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
 <rootfiles><rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/></rootfiles>
@@ -140,19 +68,6 @@ def _toc(book):
     return root.children or [_Link(book.title, f"p{included[0]}.xhtml")]
 
 
-def _toc_lines(text):
-    pending = []
-    for line in text.splitlines():
-        if pair := re.fullmatch(r"(.+?)\s+([0-9]{3})\s*", line):
-            title, number = pair.groups()
-            yield "\n".join([*pending, title]), number
-            pending.clear()
-        else:
-            pending.append(line)
-    if pending:
-        yield "\n".join(pending), ""
-
-
 def _emphasis(text, terms):
     if not terms:
         return escape(text)
@@ -171,247 +86,66 @@ def _emphasis(text, terms):
     return "".join([*parts, escape(text[end:])])
 
 
-def _element(block, style="", *, subheading=False, inline_note=False, imprint_field=None):
-    style = _attr(block.style if block.style is not None else style)
-    note = f"note-{block.annotation}" if block.annotation and not inline_note else ""
+def _element(block):
+    style = block.style
+    if style is None and block.first_line_indent and block.text and not block.text[0].isspace():
+        style = f"text-indent:{block.first_line_indent:.1f}em"
+    attrs = f' style="{_attr(style)}"' if style else ""
     if block.text is not None:
-        if block.align_page_numbers:
-            attrs = f' style="{style}"' if style else ""
-            rows = "".join(f'<div class="toc-line"><span class="toc-label">{escape(label)}</span>'
-                           f'<span class="toc-number">{number}</span></div>'
-                           for label, number in _toc_lines(block.text))
-            return f'<div class="toc-lines" id="{block.id}"{attrs}>{rows}</div>'
-        section = block.layout in SECTION_TITLES or subheading
-        # Calibre paginates heading elements before their adjacent illustrations.
-        tag = "h1" if block.kind == "heading" and not section else "p"
-        if inline_note:
-            tag = "span"
-        role = ' role="heading" aria-level="2"' if section else ""
-        classes = " ".join(filter(None, ("flow-text" if style else "", note,
-                                         "figure-caption" if block.caption_for else "")))
-        attrs = (f' class="{classes}"' if classes else "") + (f' style="{style}"' if style else "")
+        tag = "h1" if block.kind == "heading" else "p"
         content = _emphasis(block.text, block.bold_terms)
-        if imprint_field:
-            label_end, value_start = imprint_field
-            label, separator, value = block.text[:label_end], block.text[label_end:value_start], block.text[value_start:]
-            letters = "".join(escape(c) if c.isspace() else f"<span>{escape(c)}</span>" for c in label)
-            label_html = f'<span class="imprint-label">{letters}</span>' if label else ""
-            content = (f'<span class="imprint-row">{label_html}{escape(separator)}'
-                       f'<span class="imprint-value">{escape(value)}</span></span>')
         if block.reason == "review_text_math_subscript":
-            content = re.sub(r"([A-Za-z])_\{([A-Za-z]{1,4}|[\u4e00-\u9fff]{1,4})\}", r"\1<sub>\2</sub>", content)
+            content = re.sub(r"([A-Za-z])_\{([A-Za-z0-9]{1,4}|[\u4e00-\u9fff]{1,4})\}", r"\1<sub>\2</sub>", content)
             content = re.sub(r"([A-Za-z₀-₉])\^\{([A-Za-z])\}", r"\1<sup>\2</sup>", content)
-        return f'<{tag} id="{block.id}"{role}{attrs}>{content}</{tag}>'
+        return f'<{tag} id="{block.id}" class="flow-text"{attrs}>{content}</{tag}>'
     if block.cells is not None:
         rows = "".join("<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>"
                        for row in block.cells)
-        attrs = f' style="{style}"' if style else ""
         return f'<table id="{block.id}"{attrs}><tbody>{rows}</tbody></table>'
     alt = block.label or {"page": "Original page", "table": "Original table", "formula": "Original formula",
                           "vector": "Original drawing", "image": "Original illustration"}[block.kind]
-    classes = " ".join(filter(None, ("flow-art" if style else "", note)))
-    attrs = (f' class="{classes}"' if classes else "") + (f' style="{style}"' if style else "")
     return (f'<figure id="{block.id}"{attrs}><img class="{block.kind}" src="assets/{block.asset.filename}" '
             f'alt="{_attr(alt)} · {block.sources[0].page}"/></figure>')
 
 
-def _left_note_gutter(page, blocks):
-    prose = [block for block in blocks if block.kind == "text" and len(block.text or "") >= 32
-             and not block.layout and not block.caption_for
-             and block.sources[0].bbox[2] - block.sources[0].bbox[0] >= .47 * page.width]
-    if len(prose) < 2:
-        return 0
-    start = median(block.sources[0].bbox[0] for block in prose)
-    aligned = [block for block in prose if abs(block.sources[0].bbox[0] - start) <= .035 * page.width
-               and block.sources[0].bbox[2] >= .78 * page.width]
-    return start / page.width - .09 if start >= .17 * page.width and len(aligned) >= .7 * len(prose) else 0
-
-
-def _shares_left_edge(block, neighbors, page_width):
-    if block.kind != "text" or block.layout or len(block.sources) != 1 or len(neighbors) != 2:
-        return False
-    left, top, _, bottom = block.sources[0].bbox
-    line_height = bottom - top
-    for neighbor, is_above in zip(neighbors, (True, False), strict=True):
-        if (neighbor.kind != "text" or neighbor.layout or neighbor.caption_for
-                or neighbor.style is not None or len(neighbor.sources) != 1):
-            return False
-        other_left, other_top, other_right, other_bottom = neighbor.sources[0].bbox
-        gap = top - other_bottom if is_above else other_top - bottom
-        # Both neighbors must end far enough left to fall outside the center tolerance.
-        if (not 0 <= gap <= line_height or abs(other_left - left) > .006 * page_width
-                or other_left + other_right > (1 - CENTER_ALIGNMENT_TOLERANCE) * page_width):
-            return False
-    return True
-
-
-def _flow_style(block, page, previous_bottom, gutter, neighbors, imprint_field=None):
-    if not block.reason or not block.reason.startswith(("ocr_", "review_text_", "review_source_region")):
-        return ""
-    x0 = min(source.bbox[0] for source in block.sources)
-    x1 = max(source.bbox[2] for source in block.sources)
-    y0 = min(source.bbox[1] for source in block.sources)
-    left, right = x0 / page.width, x1 / page.width
-    css = []
-    if block.asset and block.kind != "page":
-        css.extend((f"width:{min(100, (right-left)*112):.1f}%",
-                    f"margin-left:{max(0, min(left-.07, 1-(right-left)*1.12))*100:.1f}%"))
-    elif imprint_field:
-        css.append("text-align:left")
-    elif block.text is not None:
-        origin = left
-        if gutter and left >= gutter + .05:
-            left, right = max(.09, left - gutter), right - gutter
-        if gutter and block.kind == "heading" and abs(origin - gutter - .09) < .035:
-            align = "left"
-        elif left >= .26 and right >= .79:
-            align = "right"
-        elif (right-left) <= .6 and abs(left + right - 1) < CENTER_ALIGNMENT_TOLERANCE:
-            align = "left" if _shares_left_edge(block, neighbors, page.width) else "center"
-        else:
-            align = "justify" if block.kind == "text" and len(block.text) > 55 else "left"
-        css.append(f"text-align:{align}")
-        if align == "left" and left >= .17:
-            css.append(f"margin-left:{(left-.09)*100:.1f}%")
-        if block.first_line_indent and not block.text[0].isspace():
-            css.append(f"text-indent:{block.first_line_indent:.1f}em")
-    if css and previous_bottom is not None and y0 - previous_bottom > page.height * .024:
-        css.append(f"margin-top:{min(2.2, (y0-previous_bottom)/page.height*22):.1f}em")
-    return ";".join(css)
-
-
-def _article_banner(blocks):
-    icon, label, *titles = blocks
-    title = _element(titles[0], subheading=True) if titles else ""
-    return (f'<div class="article-banner"><div class="article-banner-label">'
-            f'{_element(icon)}{_element(label, subheading=True)}</div>'
-            f'<div class="article-banner-title">{title}</div></div>')
-
-
-def _flow_blocks(page, blocks, structure):
-    previous_bottom = None
-    has_columns = any(block.layout in COLUMN_LAYOUTS for block in blocks)
-    gutter = _left_note_gutter(page, blocks)
-    captions = defaultdict(list)
-    for block in blocks:
-        if block.caption_for:
-            captions[block.caption_for].append(block)
-    by_id = {block.id: block for block in blocks}
-    banner_content = {identifier for banner in structure.article_banners.values() for identifier in banner}
-    has_heading = False
-    for index, block in enumerate(blocks):
-        if block.caption_for or block.id in banner_content:
-            continue
-        if banner_ids := structure.article_banners.get(block.id):
-            banner = [block, *(by_id[identifier] for identifier in banner_ids)]
-            yield None, _article_banner(banner)
-            has_heading = True
-            previous_bottom = max(previous_bottom or 0, *(source.bbox[3] for item in banner for source in item.sources))
-            continue
-        placement = None if block.id in structure.column_intros else block.layout or structure.section_layout.get(block.id)
-        heading = block.kind == "heading"
-        subheading = (placement in SECTION_TITLES or
-                      (heading and has_columns and (has_heading or placement in COLUMN_LAYOUTS)))
-        if placement in COLUMN_LAYOUTS and block.first_line_indent and block.text and not block.text[0].isspace():
-            style = f"text-indent:{block.first_line_indent:.1f}em"
-        elif placement in ("section-icon", *COLUMN_LAYOUTS, *SECTION_TITLES):
-            style = ""
-        else:
-            neighbors = (blocks[index - 1], blocks[index + 1]) if 0 < index < len(blocks) - 1 else ()
-            style = _flow_style(block, page, previous_bottom, gutter, neighbors, structure.imprint_fields.get(block.id))
-        if header_side := structure.paired_header.get(block.id):
-            yield header_side, _element(block)
-        elif group := captions.get(block.id):
-            if block.asset and block.layout in COLUMN_LAYOUTS:
-                x0, _, x1, _ = block.asset.source.bbox
-                width = min(100, (x1 - x0) / (.39 * page.width) * 100)
-                image_style = f"width:{width:.1f}%;margin-left:auto;margin-right:auto"
-            else:
-                image_style = ""
-            parts = _element(block, image_style) + "".join(_element(caption) for caption in group)
-            attrs = f' style="{_attr(style)}"' if style else ""
-            yield block.layout, f'<div class="book-figure"{attrs}>{parts}</div>'
-        else:
-            yield placement, _element(block, style, subheading=subheading,
-                                      imprint_field=structure.imprint_fields.get(block.id))
-        has_heading |= heading
-        previous_bottom = max(previous_bottom or 0, *(source.bbox[3] for source in block.sources))
-
-
-def _layout_group(category, blocks):
-    if category == "paired-header":
-        columns = "".join(f"<div>{''.join(html for _, html in column)}</div>"
-                          for _, column in groupby(blocks, key=lambda item: item[0]))
-        return f'<div class="paired-header">{columns}</div>'
-    if category == "columns":
-        columns = {placement: [] for placement in COLUMN_LAYOUTS}
-        for placement, html in blocks:
-            columns[placement].append(html)
-        active = [items for items in columns.values() if items]
-        if len(active) == 1:
-            return "".join(active[0])
-        cells = "".join(f"<td>{''.join(items)}</td>" for items in active)
-        cls = "layout-columns cols-3" if len(active) == 3 else "layout-columns"
-        return f'<table class="{cls}" role="presentation"><tbody><tr>{cells}</tr></tbody></table>'
-    if category == "section":
-        return "".join(f'<div class="section-heading{" divided" if placement == "divided-section-title" else ""}">'
-                       f'{icon}{html}</div>' for placement, icon, html in _section_rows(blocks))
-    return "".join(html for _, html in blocks)
-
-
-def _section_rows(blocks):
-    icon = ""
-    for placement, html in blocks:
-        if placement == "section-icon":
-            if icon:
-                yield None, "", icon
-            icon = html
-        else:
-            yield placement, icon, html
-            icon = ""
-    if icon:
-        yield None, "", icon
-
-
-def _layout_category(item):
-    placement, _ = item
-    if placement in ("header-left", "header-right"):
-        return "paired-header"
-    if placement in COLUMN_LAYOUTS:
-        return "columns"
-    if placement == "section-icon" or placement in SECTION_TITLES:
-        return "section"
-    return None
-
-
-def _notes(page, structure):
-    parts = []
-    for group in note_groups(page, structure):
-        if len(group) > 1:
-            spans = " ".join(_element(item, inline_note=True) for item in group)
-            parts.append(f'<div class="note-margin note-entry">{spans}</div>')
-        else:
-            parts.append(_element(group[0]))
-    return "".join(parts)
+def _page_layout(page):
+    blocks = {block.id: block for block in page.blocks}
+    boxes = {identifier: relative_box(block, page) for identifier, block in blocks.items()}
+    aspect = page.height / page.width
+    bands = []
+    previous_bottom = 0
+    for row in page_structure(page).rows:
+        band_top = min(boxes[identifier][1] for lane in row for identifier in lane)
+        lanes = []
+        previous_right = 0
+        for lane in row:
+            lane_left = min(boxes[identifier][0] for identifier in lane)
+            lane_right = max(boxes[identifier][2] for identifier in lane)
+            lane_width = lane_right - lane_left
+            items = []
+            item_bottom = band_top
+            for identifier in lane:
+                x0, y0, x1, y1 = boxes[identifier]
+                indent = (x0 - lane_left) / lane_width
+                width = (x1 - x0) / lane_width
+                gap = max(0, y0 - item_bottom) * aspect / lane_width
+                items.append(f'<div class="page-item" style="margin-left:{indent:.6%};width:{width:.6%};'
+                             f'padding-top:{gap:.6%}">{_element(blocks[identifier])}</div>')
+                item_bottom = max(item_bottom, y1)
+            lanes.append(f'<div class="page-lane" style="margin-left:{lane_left - previous_right:.6%};'
+                         f'width:{lane_width:.6%}">{"".join(items)}</div>')
+            previous_right = lane_right
+        gap = max(0, band_top - previous_bottom) * aspect
+        bands.append(f'<div class="page-band" style="padding-top:{gap:.6%}">{"".join(lanes)}</div>')
+        previous_bottom = max(boxes[identifier][3] for lane in row for identifier in lane)
+    bottom_gap = max(0, 1 - previous_bottom) * aspect
+    return f'<div class="page-layout" style="padding-bottom:{bottom_gap:.6%}">{"".join(bands)}</div>'
 
 
 def page_xhtml(book, page):
     marker = (f'<span epub:type="pagebreak" role="doc-pagebreak" id="page-{page.number}" '
               f'aria-label="{page.number}"></span>')
-    structure = page_structure(page)
-    body = marker + "".join(_layout_group(category, blocks)
-                            for category, blocks in groupby(_flow_blocks(page, page.content_blocks, structure),
-                                                            _layout_category))
-    notes = _notes(page, structure)
-    if notes:
-        body += f'<aside class="page-notes">{notes}</aside>'
-    labels = "".join(_element(block) for block in page.blocks if block.folio == "label")
-    numbers = "".join(_element(block) for block in page.blocks if block.folio == "number")
-    if labels or numbers:
-        footer = (f'<div class="folio-label">{labels}</div>' if labels else "")
-        footer += f'<div class="folio-number">{numbers}</div>' if numbers else ""
-        body += f'<footer class="printed-footer">{footer}</footer>'
-    return _xhtml(book.title, book.language, body, page.style)
+    return _xhtml(book.title, book.language, marker + _page_layout(page), page.style)
 
 
 def _write(zipfile, path, content, method=ZIP_DEFLATED):

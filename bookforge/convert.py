@@ -19,12 +19,12 @@ from .adapters import ENGINES, read_document
 from .epub import page_xhtml, write_epub
 from .extract import ALLOWED_TEXT, _fallback, _image, build_book, digest_file, inspect_pdf, scan_text, uniform_region
 from .ir import Block, Book, OmittedRegion, OutlineEntry, SourceRef
-from .notes import edit_note, margin_number_ids
+from .notes import classify_margin_notes, edit_note, margin_number_ids
 from .review import delete_line, replay_page, review_chain
-from .scan_layout import apply_scanned_layout, page_structure, survey_panel_repairs
+from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "19"
-EXPORTER_VERSION = "25"
+EXTRACTOR_VERSION = "20"
+EXPORTER_VERSION = "26"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
     "font-weight": r"normal|bold|[1-9]00",
@@ -155,9 +155,9 @@ def prepare(source, workspace, *, rights, language="en", title=None, adapters=()
                 with pdf.open(stored) as original:
                     for page in book.pages:
                         if any((block.reason or "").startswith("ocr_") for block in page.blocks):
-                            if panels := survey_panel_repairs(page):
-                                _refine_page(book, page, original[page.number - 1], assets, panels, False)
-                            apply_scanned_layout(page)
+                            if crops := survey_panel_crops(page):
+                                _apply_verified_crops(book, page, original[page.number - 1], assets, crops)
+                            classify_margin_notes(page)
             keep = _assets(book)
             for asset in assets.iterdir():
                 if asset.name not in keep:
@@ -276,31 +276,6 @@ def _editable_structure(element, block_ids):
             [(_editable_structure(child, block_ids), (child.tail or "").strip()) for child in element])
 
 
-def _inline_structure(node):
-    return node.tag, node.attrib, [_inline_structure(child) for child in node]
-
-
-def _edited_toc_text(before, changed):
-    if _tree_signature(before)[2:] == _tree_signature(changed)[2:]:
-        return None
-    lines = []
-    if len(before) != len(changed) or (changed.text or "").strip():
-        raise ValueError("请保留目录行，并编辑标题或页码")
-    for original, row in zip(before, changed, strict=True):
-        if (row.tag != original.tag or row.attrib != original.attrib or len(row) != 2
-                or (row.text or "").strip() or (row.tail or "").strip()):
-            raise ValueError("请保留目录行，并编辑标题或页码")
-        for expected, cell in zip(original, row, strict=True):
-            if cell.tag != expected.tag or cell.attrib != expected.attrib or len(cell) or (cell.tail or "").strip():
-                raise ValueError("请保留目录的标题和页码列")
-        title = (row[0].text or "").strip()
-        number = (row[1].text or "").strip()
-        if not title or (number and not re.fullmatch(r"[0-9]{3}", number)):
-            raise ValueError("目录页码须为三位数字")
-        lines.append(f"{title} {number}" if number else title)
-    return "\n".join(lines)
-
-
 def _apply_page_source(book, page, source):
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", source, re.I):
         raise ValueError("源码不支持外部文档或实体")
@@ -328,15 +303,7 @@ def _apply_page_source(book, page, source):
         if before_style != after_style:
             block.style = _inline_style(after_style)
         if block.text is not None:
-            if block.align_page_numbers and len(changed):
-                value = _edited_toc_text(before, changed)
-                if value is None:
-                    continue
-            elif len(before) and before[0].get("class") == "imprint-row" and len(changed):
-                if [_inline_structure(c) for c in before] != [_inline_structure(c) for c in changed]:
-                    raise ValueError("请保留版权标签和字段结构")
-                value = "".join(changed.itertext())
-            elif block.bold_terms and len(changed):
+            if block.bold_terms and len(changed):
                 parts = [changed.text or ""]
                 terms = []
                 for word in changed:
@@ -623,7 +590,7 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
                 book.outline = entries
             else:
                 outline_changed = False
-            if not changes and not outline_changed and all(page.structure is not None for page in book.pages):
+            if not changes and not outline_changed and all(page.structure is not None and page.structure.rows is not None for page in book.pages):
                 return book
             book.parent_revision, book.revision = parent, revision
             book = Book.model_validate(book.model_dump())

@@ -544,7 +544,7 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
     const host = frameDocument.createElement('div')
     host.className = 'preview-review'
     block.dataset.reviewSelected = ''
-    const anchor = block.closest('.section-heading, .article-banner, .note-entry') ?? block
+    const anchor = block.closest('.page-band') ?? block
     anchor.after(host)
     setReviewHost(host)
     return () => {
@@ -598,10 +598,7 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
     `<meta http-equiv="Content-Security-Policy" content="${policy}"><style id="epub-shared-style">${initialSource.css}</style><style>
     :root { overflow: hidden; }
     body { overflow-wrap: anywhere; display: flow-root; }
-    body > .printed-footer {
-      position: relative;
-      top: max(0px, calc(100vh - var(--ebook-content-height, 100vh)));
-    }${previewReviewCss}</style>`)
+    ${previewReviewCss}</style>`)
     .replaceAll('src="assets/', `src="${assets}`)
   return <><iframe className="ebook-reader" title={`EPUB 流式内容 · 第 ${page} 页`}
     sandbox="allow-same-origin" referrerPolicy="no-referrer" srcDoc={srcDoc} onLoad={event => {
@@ -615,9 +612,7 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
         const style = view.getComputedStyle(body)
         const height = Math.ceil(body.getBoundingClientRect().height
           + parseFloat(style.marginTop) + parseFloat(style.marginBottom))
-        // Use the same natural height for the frame minimum and the in-frame footer offset.
         frame.style.height = `${height}px`
-        document.documentElement.style.setProperty('--ebook-content-height', `${height}px`)
       }
       observer.current = new ResizeObserver(fit)
       observer.current.observe(body)
@@ -1183,14 +1178,6 @@ function App() {
       <button type="button" className="button secondary" disabled={busy || correctionDirty || !pageReady}
         onMouseDown={event => event.preventDefault()}
         onClick={event => deleteSelectedLine(event.currentTarget)}>删除此行</button>}
-    {noteIndex >= 0 && noteGroups.length > 1 && <>
-      <button type="button" className="button secondary"
-        disabled={busy || correctionDirty || !pageReady || noteIndex === 0}
-        onClick={() => editSelectedNote('up')}>上移注释</button>
-      <button type="button" className="button secondary"
-        disabled={busy || correctionDirty || !pageReady || noteIndex === noteGroups.length - 1}
-        onClick={() => editSelectedNote('down')}>下移注释</button>
-    </>}
     {noteIndex >= 0 &&
       <button type="button" className="button secondary" disabled={busy || correctionDirty || !pageReady}
         onClick={() => editSelectedNote('delete')}>删除此条注释</button>}

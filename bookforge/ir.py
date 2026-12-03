@@ -101,11 +101,8 @@ class OmittedRegion(BaseModel):
 
 
 class PageStructure(BaseModel):
-    column_intros: list[BlockId] = Field(default_factory=list)
-    paired_header: dict[BlockId, Literal["header-left", "header-right"]] = Field(default_factory=dict)
-    section_layout: dict[BlockId, Literal["section-icon", "section-title"]] = Field(default_factory=dict)
-    article_banners: dict[BlockId, list[BlockId]] = Field(default_factory=dict)
-    imprint_fields: dict[BlockId, tuple[int, int]] = Field(default_factory=dict)
+    # Rows contain left-to-right lanes, each with its blocks in reading order.
+    rows: list[list[list[BlockId]]] | None = None
     note_groups: list[list[BlockId]] = Field(default_factory=list)
 
 
@@ -129,16 +126,16 @@ class Page(BaseModel):
                 raise ValueError("An unselected page has no converted content")
         elif not self.blocks and not any(item.reason == "review_line_removed" for item in self.omissions):
             raise ValueError("A page needs content or a recorded line deletion")
+        if self.structure is not None and self.structure.rows is not None:
+            layout_ids = [identifier for row in self.structure.rows for lane in row for identifier in lane]
+            if (any(not row or any(not lane for lane in row) for row in self.structure.rows)
+                    or len(layout_ids) != len(self.blocks) or set(layout_ids) != {block.id for block in self.blocks}):
+                raise ValueError("Page layout must include every block exactly once")
         return self
 
     @property
     def outside_page_range(self):
         return any(item.reason == "outside_page_range" for item in self.omissions)
-
-    @property
-    def content_blocks(self):
-        return [block for block in self.blocks if not block.annotation and not block.folio]
-
 
 class OutlineEntry(BaseModel):
     title: str
