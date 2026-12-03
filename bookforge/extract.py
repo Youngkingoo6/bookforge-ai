@@ -9,7 +9,7 @@ import re
 import pymupdf as pdf
 
 from .adapters import import_proposals
-from .geometry import article_icon_matches, article_label
+from .geometry import SOURCE_CROP_PADDING, article_icon_matches, article_label
 from .ir import Asset, Block, Book, OmittedRegion, OutlineEntry, Page, SourceRef
 from .list_markers import format_list_markers
 
@@ -66,7 +66,8 @@ def _fallback(page, assets, reason):
 
 
 def _padded(rect, page):
-    return (pdf.Rect(rect.x0 - 1.5, rect.y0 - 1.5, rect.x1 + 1.5, rect.y1 + 1.5) & page.rect)
+    padding = SOURCE_CROP_PADDING
+    return pdf.Rect(rect.x0 - padding, rect.y0 - padding, rect.x1 + padding, rect.y1 + padding) & page.rect
 
 
 def _overlap(a, b):
@@ -74,19 +75,21 @@ def _overlap(a, b):
     return common.width > 0.75 and common.height > 0.75
 
 
-def _reading_order(parts):
+def _reading_order(parts, width, height):
     """Use top-down order in a column and left-to-right order across clear columns."""
     by_y = sorted(parts, key=lambda part: (part[0].y0, part[0].x0))
     native = [rect for rect, block in by_y if block["kind"] == "text"]
+    vertical_overlap = .0043 * height
+    gutter = .016 * width
     pairs = [(left, right) for index, a in enumerate(native) for b in native[index + 1:]
-             if min(a.y1, b.y1) - max(a.y0, b.y0) > 3
-             for left, right in [sorted((a, b), key=lambda rect: rect.x0)] if right.x0 - left.x1 > 8]
+             if min(a.y1, b.y1) - max(a.y0, b.y0) > vertical_overlap
+             for left, right in [sorted((a, b), key=lambda rect: rect.x0)] if right.x0 - left.x1 > gutter]
     # A single pair of side-by-side text lines is a row, not evidence of two columns.
-    if min(len({round(pair[side].y0) for pair in pairs}) for side in (0, 1)) < 2:
+    if min(len({round(pair[side].y0 / height, 3) for pair in pairs}) for side in (0, 1)) < 2:
         return by_y
     low = max(left.x1 for left, _ in pairs)
     high = min(right.x0 for _, right in pairs)
-    if high - low <= 8:
+    if high - low <= gutter:
         return None
     split = (low + high) / 2
     ordered, left, right = [], [], []
@@ -97,7 +100,7 @@ def _reading_order(parts):
         elif rect.x0 >= split:
             right.append(pair)
         else:
-            if any(item.y1 > rect.y0 + 3 for item, _ in left + right):
+            if any(item.y1 > rect.y0 + vertical_overlap for item, _ in left + right):
                 return None
             ordered.extend(left + right + [pair])
             left, right = [], []
@@ -378,7 +381,7 @@ def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=Fal
             parts.append((rect, {"kind": "vector", "sources": [asset.source], "asset": asset}))
     if any(_overlap(a, b) for i, (a, _) in enumerate(parts) for b, _ in parts[i + 1:]):
         return _fallback(page, assets, "native_blocks_overlap")
-    ordered = _reading_order(parts)
+    ordered = _reading_order(parts, page.rect.width, page.rect.height)
     if not ordered:
         return _fallback(page, assets, "reading_order_is_uncertain")
     grouped = []
@@ -387,7 +390,7 @@ def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=Fal
     for rect, block in ordered:
         group = block.pop("group", None)
         if (group is not None and group == previous_group and previous_rect is not None
-                and rect.y0 > previous_rect.y0 + 2
+                and rect.y0 > previous_rect.y0 + .003 * page.rect.height
                 and min(rect.x1, previous_rect.x1) > max(rect.x0, previous_rect.x0)):
             grouped[-1]["sources"].extend(block["sources"])
             grouped[-1]["text"] += "\n" + block["text"]

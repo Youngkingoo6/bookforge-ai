@@ -1,7 +1,7 @@
 """Validated BookIR contract for source-bound conversion."""
 
 from math import isfinite
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
@@ -12,6 +12,10 @@ PageNumber = Annotated[int, Field(ge=1)]
 Media = Literal["image/png", "image/jpeg", "image/svg+xml"]
 BlockId = Annotated[str, StringConstraints(pattern=r"^p[1-9][0-9]*-[1-9][0-9]*$")]
 PageAnchor = Annotated[str, StringConstraints(pattern=r"^page-[1-9][0-9]*$")]
+Column = Literal["column-left", "column-middle", "column-right"]
+SectionTitle = Literal["section-title", "divided-section-title"]
+COLUMN_LAYOUTS = get_args(Column)
+SECTION_TITLES = get_args(SectionTitle)
 
 
 class SourceRef(BaseModel):
@@ -56,8 +60,7 @@ class Block(BaseModel):
     annotation: Literal["margin", "footnote"] | None = None
     folio: Literal["label", "number"] | None = None
     caption_for: BlockId | None = None
-    layout: Literal["section-icon", "section-title", "divided-section-title",
-                    "column-left", "column-middle", "column-right"] | None = None
+    layout: Column | SectionTitle | Literal["section-icon"] | None = None
 
     @model_validator(mode="after")
     def valid_representation(self):
@@ -97,6 +100,15 @@ class OmittedRegion(BaseModel):
                     "outside_page_range"]
 
 
+class PageStructure(BaseModel):
+    column_intros: list[BlockId] = Field(default_factory=list)
+    paired_header: dict[BlockId, Literal["header-left", "header-right"]] = Field(default_factory=dict)
+    section_layout: dict[BlockId, Literal["section-icon", "section-title"]] = Field(default_factory=dict)
+    article_banners: dict[BlockId, list[BlockId]] = Field(default_factory=dict)
+    imprint_fields: dict[BlockId, tuple[int, int]] = Field(default_factory=dict)
+    note_groups: list[list[BlockId]] = Field(default_factory=list)
+
+
 class Page(BaseModel):
     number: PageNumber
     width: Annotated[float, Field(gt=0, allow_inf_nan=False)]
@@ -108,6 +120,7 @@ class Page(BaseModel):
     excluded: bool = False
     style: str | None = None
     note_order: list[BlockId] = Field(default_factory=list)
+    structure: PageStructure | None = None
 
     @model_validator(mode="after")
     def empty_page_requires_review(self):
@@ -121,6 +134,10 @@ class Page(BaseModel):
     @property
     def outside_page_range(self):
         return any(item.reason == "outside_page_range" for item in self.omissions)
+
+    @property
+    def content_blocks(self):
+        return [block for block in self.blocks if not block.annotation and not block.folio]
 
 
 class OutlineEntry(BaseModel):

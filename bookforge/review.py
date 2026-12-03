@@ -155,7 +155,7 @@ def replay_page(workspace, chain, page, skip):
             if block.asset:
                 name = block.asset.filename
                 paths[name] = directory / "assets" / name
-        return value.model_dump(mode="json")
+        return value.model_dump(mode="json", exclude={"structure"})
 
     paths = {}
     base = snapshot(events[0]["parent"])

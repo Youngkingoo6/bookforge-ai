@@ -60,7 +60,7 @@ def discover_cards():
     return devices
 
 
-def compose_overlay(cards):
+def compose_overlay(cards, hot_reload=False):
     services = {}
     for position, (index, uuid, nodes) in enumerate(cards):
         gpu = {
@@ -82,6 +82,18 @@ def compose_overlay(cards):
             services[f"worker-gpu-{index}"] = gpu
     if cards:
         services["api"] = {"environment": {"BOOKFORGE_ADVANCED_DEVICE": "gpu"}}
+    if hot_reload:
+        services.setdefault("worker", {})
+        for name, service in services.items():
+            if not name.startswith("worker"):
+                continue
+            command = service.get("command", ["celery", "-A", "workbench.worker:QUEUE", "worker",
+                                                "--concurrency", "1", "--loglevel", "INFO"])
+            service["command"] = ["python", "/app/hot_reload_worker.py", *command]
+            service.setdefault("volumes", []).extend([
+                "./bookforge:/app/bookforge:ro", "./workbench:/app/workbench:ro",
+                "./scripts/hot_reload_worker.py:/app/hot_reload_worker.py:ro",
+            ])
     return {"services": services}
 
 
@@ -89,6 +101,7 @@ if __name__ == "__main__":
     destination = Path(sys.argv[1])
     cards = discover_cards()
     staging = destination.with_suffix(".tmp")
-    staging.write_text(json.dumps(compose_overlay(cards), indent=2) + "\n", encoding="utf-8")
+    staging.write_text(json.dumps(compose_overlay(cards, "--hot-reload" in sys.argv[2:]), indent=2) + "\n",
+                       encoding="utf-8")
     staging.replace(destination)
     print("BookForge GPUs:", ", ".join(index for index, _, _ in cards) or "none")

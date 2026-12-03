@@ -10,30 +10,39 @@ def _position(block):
     return y0, x0
 
 
-def _definition(term, candidate, *, require_annotation=True):
+def _definition(term, candidate, page, *, require_annotation=True):
     if (require_annotation and candidate.annotation != "margin") or not (candidate.text or candidate.asset):
         return False
     if re.match(r"^[^\s：:]{1,22}[：:]", (candidate.text or "").strip()):
         return False
     x, y, _, end = term.sources[0].bbox
     next_x, next_y, _, _ = candidate.sources[0].bbox
-    return abs(x - next_x) <= 5 and next_y > y and -2 <= next_y - end <= 10
+    return (abs(x - next_x) <= .0102 * page.width and next_y > y
+            and -.003 * page.height <= next_y - end <= .0145 * page.height)
 
 
-def note_groups(page):
+def group_notes(page):
     pending = sorted((block for block in page.blocks if block.annotation), key=_position)
     groups = []
     while pending:
         block = pending.pop(0)
         group = [block]
         if block.annotation == "margin" and re.fullmatch(r"[^\n：:]{1,30}[：:]", (block.text or "").strip()):
-            following = next((item for item in pending if _definition(block, item)), None)
+            following = next((item for item in pending if _definition(block, item, page)), None)
             if following:
                 pending.remove(following)
                 group.append(following)
         groups.append(group)
     preferred = {identifier: position for position, identifier in enumerate(page.note_order)}
     return sorted(groups, key=lambda group: preferred.get(group[0].id, len(preferred)))
+
+
+def note_groups(page, structure=None):
+    structure = page.structure if structure is None else structure
+    if structure is None:
+        return group_notes(page)
+    blocks = {block.id: block for block in page.blocks if block.annotation}
+    return [[blocks[identifier] for identifier in group] for group in structure.note_groups]
 
 
 def margin_number_ids(page, *, include_annotations=False):
@@ -58,6 +67,8 @@ def classify_margin_notes(page):
              and block.sources[0].bbox[2] - block.sources[0].bbox[0] >= .46 * page.width]
     matches = []
     deferred = []
+    body_vertical_slack = .0175 * page.height
+    same_left_edge = .0102 * page.width
     for block in candidates:
         match = re.fullmatch(r"([^\n：:]{2,22})[：:]([^\n]*)", block.text.strip())
         x0, y0, x1, y1 = block.sources[0].bbox
@@ -65,11 +76,11 @@ def classify_margin_notes(page):
             continue
         term, definition = map(str.strip, match.groups())
         following = None
-        latest_body_start = y0 + 12
+        latest_body_start = y0 + body_vertical_slack
         if not definition:
             following = next((item for item in candidates if
                               item.sources[0].bbox[2] - item.sources[0].bbox[0] <= .22 * page.width
-                              and _definition(block, item, require_annotation=False)), None)
+                              and _definition(block, item, page, require_annotation=False)), None)
             if following is None:
                 continue
             next_left, _, next_right, next_bottom = following.sources[0].bbox
@@ -79,10 +90,10 @@ def classify_margin_notes(page):
             latest_body_start = y1
         beside = [
             item for item in prose
-            if 3 <= max(x0 - item.sources[0].bbox[2], item.sources[0].bbox[0] - x1) <= .10 * page.width
+            if .006 * page.width <= max(x0 - item.sources[0].bbox[2], item.sources[0].bbox[0] - x1) <= .10 * page.width
             and term in item.text
         ]
-        body = next((item for item in beside if y0 <= item.sources[0].bbox[3] + 12
+        body = next((item for item in beside if y0 <= item.sources[0].bbox[3] + body_vertical_slack
                      and item.sources[0].bbox[1] <= latest_body_start and item.sources[0].bbox[1] < y1), None)
         if body is not None:
             matches.append((block, following, term, body))
@@ -97,7 +108,7 @@ def classify_margin_notes(page):
     for block, following, term, y1, beside in deferred:
         left = block.sources[0].bbox[0]
         body = next((item for item in beside if 0 <= item.sources[0].bbox[1] - y1 <= .035 * page.height
-                     and any(abs(left - anchor) <= 5 for anchor in anchors.get(item.id, ()))), None)
+                     and any(abs(left - anchor) <= same_left_edge for anchor in anchors.get(item.id, ()))), None)
         if body is not None:
             matches.append((block, following, term, body))
 
@@ -108,6 +119,8 @@ def classify_margin_notes(page):
         block.annotation = "margin"
         block.kind = "text"
         body.bold_terms = list(dict.fromkeys([*(body.bold_terms or []), term]))
+    if matches:
+        page.structure = None
 
 
 def edit_note(page, block_id, action, protected=()):
@@ -123,6 +136,7 @@ def edit_note(page, block_id, action, protected=()):
                               for block in page.blocks if block.id in ids for source in block.sources)
         page.blocks = [block for block in page.blocks if block.id not in ids]
         page.note_order = [key for key in page.note_order if key not in ids]
+        page.structure = None
         return True
     if index is None:
         return False
@@ -133,4 +147,5 @@ def edit_note(page, block_id, action, protected=()):
         return False
     groups[index], groups[target] = groups[target], groups[index]
     page.note_order = [group[0].id for group in groups]
+    page.structure = None
     return True

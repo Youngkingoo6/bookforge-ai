@@ -9,10 +9,23 @@ if [[ ! -e "$settings" ]]; then
         "$(openssl rand -hex 24)" "${BOOKFORGE_PORT:-18088}" > "$settings")
 fi
 gpu_settings="$state/advanced-workers.compose.json"
-python3 scripts/configure_gpu_workers.py "$gpu_settings"
+hot_settings=()
+worker_mode=()
+if [[ "${1:-}" == --hot-reload || ( "${1:-}" != --no-hot-reload && -f "$state/hot-reload" ) ]]; then
+    hot_settings=(-f compose.hot.yaml)
+    worker_mode=(--hot-reload)
+fi
+python3 scripts/configure_gpu_workers.py "$gpu_settings" "${worker_mode[@]}"
 compose=(docker compose --env-file "$settings" -f compose.yaml -f "$gpu_settings")
+compose+=("${hot_settings[@]}")
 "${compose[@]}" config --quiet
 "${compose[@]}" build api gateway
+if [[ ! -d "$state/jobs" ]]; then
+    config_names=$("${compose[@]}" config --format json | python3 -c \
+        'import json, sys; config=json.load(sys.stdin); print(config["name"], config["volumes"]["workbooks"]["name"])')
+    read -r project workbooks <<< "$config_names"
+    bash scripts/prepare_jobs_directory.sh "$PWD/$state/jobs" "$project" "$workbooks"
+fi
 "${compose[@]}" up -d --wait --remove-orphans
 seed="${BOOKFORGE_MODEL_SEED:-.cache/mineru-home/models}"
 if [[ -f "$seed/MinerU-4_models_onnx/.mineru_files.json" ]] &&
@@ -35,4 +48,9 @@ if [[ -f "$advanced_seed/.mineru_complete" ]] &&
 fi
 port="$("${compose[@]}" port gateway 8080 | cut -d: -f2)"
 curl -fsS "http://127.0.0.1:${port}/api/health"
+if ((${#hot_settings[@]})); then
+    touch "$state/hot-reload"
+elif [[ "${1:-}" == --no-hot-reload ]]; then
+    rm -f "$state/hot-reload"
+fi
 printf '\nBookForge local workbench: http://127.0.0.1:%s/\n' "$port"

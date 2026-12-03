@@ -21,9 +21,9 @@ from .extract import ALLOWED_TEXT, _fallback, _image, build_book, digest_file, i
 from .ir import Block, Book, OmittedRegion, OutlineEntry, SourceRef
 from .notes import edit_note, margin_number_ids
 from .review import delete_line, replay_page, review_chain
-from .scan_layout import apply_scanned_layout, survey_panel_repairs
+from .scan_layout import apply_scanned_layout, page_structure, survey_panel_repairs
 
-EXTRACTOR_VERSION = "17"
+EXTRACTOR_VERSION = "19"
 EXPORTER_VERSION = "25"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
@@ -51,6 +51,12 @@ def _lock(workspace):
 
 def _json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _write_bookir(directory, book):
+    for page in book.pages:
+        page.structure = page_structure(page)
+    _json(directory / "bookir.json", book.model_dump(mode="json"))
 
 
 def _assets(book):
@@ -156,7 +162,7 @@ def prepare(source, workspace, *, rights, language="en", title=None, adapters=()
             for asset in assets.iterdir():
                 if asset.name not in keep:
                     asset.unlink()
-            _json(directory / "bookir.json", book.model_dump(mode="json"))
+            _write_bookir(directory, book)
             _json(directory / "quality.json", _report(book))
             _replace_directory(directory, revisions / revision)
         return book
@@ -457,13 +463,14 @@ def revise(workspace, parent, page_number, *, order=None, use_source_image=False
             else:
                 with pdf.open(workspace / "source.pdf") as original:
                     _apply_crops(page, original[page_number - 1], assets, source_crops)
+            page.structure = None
             book.parent_revision = parent
             book.revision = revision
             book = Book.model_validate(book.model_dump())
             for name in _assets(book):
                 if not (assets / name).exists():
                     os.link(parent_assets / name, assets / name)
-            _json(directory / "bookir.json", book.model_dump(mode="json"))
+            _write_bookir(directory, book)
             _json(directory / "quality.json", _report(book))
             _json(directory / "review.json", {"parent": parent, "page": page_number, "order": order,
                                                "manual": manual,
@@ -603,6 +610,7 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
                     result = _refine_page(book, page, original[page.number - 1], assets, confirmed.get(page.number, {}),
                                           recover_regions)
                     if result.pop("changed"):
+                        page.structure = None
                         changes[str(page.number)] = result
             if outline is not None:
                 targets = {block.id: block.sources[0] for page in book.pages for block in page.blocks if not page.excluded}
@@ -615,14 +623,14 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
                 book.outline = entries
             else:
                 outline_changed = False
-            if not changes and not outline_changed:
+            if not changes and not outline_changed and all(page.structure is not None for page in book.pages):
                 return book
             book.parent_revision, book.revision = parent, revision
             book = Book.model_validate(book.model_dump())
             for name in _assets(book):
                 if not (assets / name).exists():
                     os.link(parent_assets / name, assets / name)
-            _json(directory / "bookir.json", book.model_dump(mode="json"))
+            _write_bookir(directory, book)
             _json(directory / "quality.json", {**_report(book), "standard_review": {
                 "pages_scanned": len(book.pages), "changes": changes, "outline_entries": len(book.outline),
             }})
@@ -633,7 +641,7 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
 
 def undo_change(workspace, parent, page_number, change):
     workspace = Path(workspace)
-    revision = _key("undo-change", parent, page_number, change)
+    revision = _key("undo-change", EXTRACTOR_VERSION, parent, page_number, change)
     with _lock(workspace):
         book, parent_assets = read_revision(workspace, parent)
         if not 1 <= page_number <= len(book.pages):
@@ -674,7 +682,7 @@ def undo_change(workspace, parent, page_number, change):
                     if source is None or digest_file(source) != digest:
                         raise ValueError("修正记录的原图资源无法校验")
                 os.link(source, assets / name)
-            _json(directory / "bookir.json", book.model_dump(mode="json"))
+            _write_bookir(directory, book)
             _json(directory / "quality.json", _report(book))
             _json(directory / "review.json", {"parent": parent, "page": page_number, "reverts": change})
             _replace_directory(directory, workspace / "revisions" / revision)

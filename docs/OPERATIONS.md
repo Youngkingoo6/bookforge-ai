@@ -35,7 +35,17 @@ docker compose --env-file bookforge-data/compose.env ps
 curl -fsS http://127.0.0.1:18088/api/health
 ```
 
-工作台默认只在本机的 `http://127.0.0.1:18088/` 提供访问。独立 Nginx 网关提供前端与 API。PostgreSQL、Redis、API 和 Celery 使用 Compose 内网。所有业务数据存放在本项目的命名卷中。首次部署时将生成数据库密码并保存在 `bookforge-data/compose.env`。初次部署前可用 `BOOKFORGE_PORT` 设定端口，或修改已生成配置中的端口字段。不要重生成已关联数据库卷的密码。
+工作台默认只在本机的 `http://127.0.0.1:18088/` 提供访问。标准模式由独立 Nginx 网关提供前端与 API。PostgreSQL、Redis、API 和 Celery 使用 Compose 内网。首次部署时将生成数据库密码并保存在 `bookforge-data/compose.env`。初次部署前可用 `BOOKFORGE_PORT` 设定端口，或修改已生成配置中的端口字段。不要重生成已关联数据库卷的密码。
+
+工作台的 `/data/jobs` 挂载到仓库下的 `bookforge-data/jobs/`。可直接打开 `<项目 ID>/advanced-ocr.json` 查看 Advanced 合并结果，或查看 `advanced-ocr-batches/` 下的批次 JSON。已有项目首次切换时，部署脚本在作业空闲后暂停工作台，复制并核对文件内容和硬链接，再启用挂载。原命名卷保留切换前的项目快照。后续写入保存在宿主机目录。
+
+### 热重载
+
+```bash
+scripts/deploy_local.sh --hot-reload
+```
+
+启用后继续访问原工作台地址。保存 `frontend/src/` 下的文件时，浏览器自动更新。保存 `workbench/` 或 `bookforge/` 下的 Python 文件时，API 重载，工作进程完成手上的任务后加载新代码。预览会随浏览器刷新，已经导出的 EPUB 在重新导出后应用代码变更。依赖或容器配置变动时重新运行部署脚本。热重载设置在本机持续生效，运行 `scripts/deploy_local.sh --no-hot-reload` 可恢复静态服务。
 
 单个 PDF 最大 1 GiB，随 PDF 上传的模型结果文件最大 128 MiB。上传时网关和 API 会使用本地磁盘暂存，处理目录还会保留原 PDF。
 
@@ -71,7 +81,7 @@ Advanced 整书识别使用 llama.cpp。部署脚本从常规模型缓存中的 
 
 复现工作容器恢复时，在隔离测试环境运行 `python3 scripts/check_release.py`。通过 API 看到该作业进入 `running` 后，使用下文带生成配置的 Compose 命令执行 `kill -s SIGKILL worker`，再执行 `up -d worker`。等待脚本完成后，记录报告里的作业 ID、修订和 AZW3 哈希。重启 Compose 后再次下载同一作业的 AZW3，并比较修订和哈希。批次互斥及页序可用 `.venv-workbench/bin/python -m unittest discover -s tests -p test_parallel_scan.py -v` 复验。
 
-升级时重新运行部署脚本。手动查看各 GPU 进程或整体停机时，Compose 命令使用 `--env-file bookforge-data/compose.env -f compose.yaml -f bookforge-data/advanced-workers.compose.json`，再接 `ps`、`logs` 或 `stop`。通过各 worker 内的 `nvidia-smi -L` 核对单卡可见性。原始 PDF、BookIR、导出和验证证据位于 `bookforge_workbooks` 卷，数据库记录位于 `bookforge_jobs-db` 卷。备份前等待作业结束并停止网关、API 和所有 worker，再通过 `pg_dump` 导出 PostgreSQL，并归档工作文件卷及 `bookforge-data/compose.env`。
+升级时重新运行部署脚本。手动查看各 GPU 进程或整体停机时，Compose 命令使用 `--env-file bookforge-data/compose.env -f compose.yaml -f bookforge-data/advanced-workers.compose.json`。启用热重载时追加 `-f compose.hot.yaml`，再接 `ps`、`logs` 或 `stop`。通过各 worker 内的 `nvidia-smi -L` 核对单卡可见性。原始 PDF、BookIR、导出和验证证据位于 `bookforge-data/jobs/`，数据库记录位于 `bookforge_jobs-db` 卷。备份前等待作业结束并停止网关、API 和所有 worker，再通过 `pg_dump` 导出 PostgreSQL，并归档 `bookforge-data/jobs/` 及 `bookforge-data/compose.env`。
 
 ## 第一阶段基准
 

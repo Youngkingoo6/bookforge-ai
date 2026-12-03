@@ -1,0 +1,21 @@
+services:
+  api:
+    command: ["uvicorn", "workbench.api:app", "--host", "0.0.0.0", "--port", "8080", "--reload", "--reload-dir", "/app/bookforge", "--reload-dir", "/app/workbench"]
+    volumes:
+      - ./bookforge:/app/bookforge:ro
+      - ./workbench:/app/workbench:ro
+  gateway:
+    image: bookforge/gateway:hot
+    build:
+      target: frontend-dev
+    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "8080", "--strictPort"]
+    environment:
+      BOOKFORGE_DEV_API: http://api:8080
+    volumes:
+      - ./frontend/src:/build/src:ro
+      - ./frontend/index.html:/build/index.html:ro
+      - ./frontend/vite.config.ts:/build/vite.config.ts:ro
+      - ./bookforge:/workspace/bookforge:ro
+      - ./workbench:/workspace/workbench:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]

@@ -3,15 +3,16 @@
 from dataclasses import dataclass, field
 from collections import defaultdict
 from html import escape
-from itertools import groupby, pairwise
+from itertools import groupby
 from pathlib import Path
 import re
 from statistics import median
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from .extract import digest_file
-from .geometry import article_icon_matches, article_label, same_row_gap
+from .ir import COLUMN_LAYOUTS, SECTION_TITLES
 from .notes import note_groups
+from .scan_layout import page_structure
 
 STYLE = """body { font-family: serif; line-height: 1.55; margin: 5%; }
 h1, h2 { text-align: left; line-height: 1.25; }
@@ -90,8 +91,6 @@ figure { align-items: flex-start; }
   .layout-columns > tbody > tr > td + td { margin-top: 1em; }
 }
 """
-COLUMN_LAYOUTS = ("column-left", "column-middle", "column-right")
-SECTION_TITLES = ("section-title", "divided-section-title")
 CENTER_ALIGNMENT_TOLERANCE = .11  # Applied to the sum of the normalized left and right edges.
 CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -172,43 +171,6 @@ def _emphasis(text, terms):
     return "".join([*parts, escape(text[end:])])
 
 
-IMPRINT_LABELS = ("著作责任者", "微信公众号", "责任编辑", "标准书号", "出版发行", "电子邮箱",
-                  "印刷者", "经销者", "出版社", "书名", "作者", "地址", "网址", "电话", "定价")
-IMPRINT_FIELD = re.compile(
-    "(" + "|".join(r"[^\S\n]*".join(label) for label in IMPRINT_LABELS) + r")([^\S\n]*)(\S.*)", re.DOTALL
-)
-
-
-def _imprint_fields(blocks, width):
-    if not (any("ISBN" in (b.text or "") for b in blocks)
-            and any((b.text or "").startswith(("出版发行", "责任编辑", "图书在版编目")) for b in blocks)):
-        return {}
-    fields = {}
-    anchors = []
-    for index, block in enumerate(blocks):
-        if block.kind != "text" or block.layout or block.caption_for or block.bold_terms or block.align_page_numbers:
-            continue
-        if match := IMPRINT_FIELD.fullmatch(block.text or ""):
-            fields[block.id] = match.groups()
-            anchors.append(index)
-    # A value may continue at the indented column between two consecutive imprint fields.
-    for first, last in zip(anchors, anchors[1:]):
-        left, _, _, bottom = blocks[first].sources[0].bbox
-        if abs(blocks[last].sources[0].bbox[0] - left) > .025 * width:
-            continue
-        pending = {}
-        for block in blocks[first + 1:last]:
-            x, top, _, end = block.sources[0].bbox
-            if (block.kind != "text" or not block.text or block.layout or block.caption_for or block.bold_terms
-                    or not .05 * width <= x - left <= .18 * width or abs(top - bottom) > end - top):
-                break
-            pending[block.id] = ("", "", block.text)
-            bottom = end
-        else:
-            fields.update(pending)
-    return fields
-
-
 def _element(block, style="", *, subheading=False, inline_note=False, imprint_field=None):
     style = _attr(block.style if block.style is not None else style)
     note = f"note-{block.annotation}" if block.annotation and not inline_note else ""
@@ -230,7 +192,8 @@ def _element(block, style="", *, subheading=False, inline_note=False, imprint_fi
         attrs = (f' class="{classes}"' if classes else "") + (f' style="{style}"' if style else "")
         content = _emphasis(block.text, block.bold_terms)
         if imprint_field:
-            label, separator, value = imprint_field
+            label_end, value_start = imprint_field
+            label, separator, value = block.text[:label_end], block.text[label_end:value_start], block.text[value_start:]
             letters = "".join(escape(c) if c.isspace() else f"<span>{escape(c)}</span>" for c in label)
             label_html = f'<span class="imprint-label">{letters}</span>' if label else ""
             content = (f'<span class="imprint-row">{label_html}{escape(separator)}'
@@ -317,104 +280,6 @@ def _flow_style(block, page, previous_bottom, gutter, neighbors, imprint_field=N
     return ";".join(css)
 
 
-def _same_row_layout(left, right, page_width):
-    gap = same_row_gap(left, right, page_width)
-    if gap is None:
-        return None
-    if gap <= .04:
-        return "inline"
-    if gap >= .16:
-        return "columns"
-    return None
-
-
-def _header_stack(blocks):
-    boxes = [block.sources[0].bbox for block in blocks]
-    if sum(len(block.text.splitlines()) for block in blocks) != 2:
-        return None
-    if len(boxes) == 2:
-        first, second = boxes
-        common_width = min(first[2], second[2]) - max(first[0], second[0])
-        shorter_line = min(first[3] - first[1], second[3] - second[1])
-        if not (-.15 * shorter_line <= second[1] - first[3] <= .75 * shorter_line
-                and common_width >= .5 * min(first[2] - first[0], second[2] - second[0])):
-            return None
-    return (min(box[0] for box in boxes), min(box[1] for box in boxes),
-            max(box[2] for box in boxes), max(box[3] for box in boxes))
-
-
-def _paired_header(page, blocks):
-    header_boxes = [proposal.source.bbox for proposal in page.proposals
-                    if proposal.kind == "header" and proposal.source.bbox[3] <= .18 * page.height]
-
-    def is_header(block):
-        return (block.kind == "text" and not (block.layout or block.caption_for or block.align_page_numbers)
-                and block.text != "[NO TEXT]" and len(block.sources) == 1
-                and any(all(abs(a - b) < .01 for a, b in zip(block.sources[0].bbox, box, strict=True))
-                        for box in header_boxes))
-
-    midpoint = page.width / 2
-    for candidate, group in groupby(blocks, is_header):
-        if not candidate:
-            continue
-        run = list(group)
-        left = [block for block in run if block.sources[0].bbox[2] <= midpoint]
-        right = [block for block in run if block.sources[0].bbox[0] >= midpoint]
-        if not (left and right and left + right == run):
-            continue
-        left_box, right_box = _header_stack(left), _header_stack(right)
-        if left_box and right_box and _same_row_layout(left_box, right_box, page.width) == "columns":
-            return {**dict.fromkeys((block.id for block in left), "header-left"),
-                    **dict.fromkeys((block.id for block in right), "header-right")}
-    return {}
-
-
-def _original_icon_box(icon, image_boxes):
-    # Match the OCR box before its edges were padded for rendering.
-    candidates = [box for box in image_boxes
-                  if all(abs(a - b) <= 1.51 for a, b in zip(box, icon.asset.source.bbox, strict=True))]
-    return candidates[0] if len(candidates) == 1 else None
-
-
-def _article_banners(page, blocks, captions, column_intros):
-    labels = [(index, label) for index, label in enumerate(blocks)
-              if index and (article_label(label.text) or label.text == "参考资料")
-              and len(label.sources) == 1 and not label.caption_for]
-    if not labels:
-        return {}
-    image_boxes = [proposal.source.bbox for proposal in page.proposals
-                   if proposal.kind == "image" or (proposal.kind == "header"
-                                                    and proposal.text.strip().casefold() in ("", "news"))]
-    title_boxes = [proposal.source.bbox for proposal in page.proposals
-                   if proposal.kind in ("header", "doc_title", "paragraph_title")]
-    banners = {}
-    for index, label in labels:
-        icon = blocks[index - 1]
-        if icon.kind not in ("image", "vector") or not icon.asset or icon.id in captions:
-            continue
-        icon_box = _original_icon_box(icon, image_boxes) or icon.asset.source.bbox
-        label_box = label.sources[0].bbox
-        if not article_icon_matches(icon_box, label_box, page.width, page.height):
-            continue
-        titles = []
-        for candidate in blocks[index + 1:]:
-            if (not candidate.text or len(candidate.sources) != 1 or candidate.caption_for
-                    or article_label(candidate.text) or candidate.text.strip().isdecimal()
-                    or (label.text == "参考资料" and candidate.id not in column_intros)):
-                continue
-            box = candidate.sources[0].bbox
-            if ((box[0] + box[2]) / 2 < page.width / 2
-                    or same_row_gap(label_box, box, page.width) is None):
-                continue
-            if candidate.kind == "heading" or any(
-                all(abs(a - b) < .01 for a, b in zip(box, proposal, strict=True)) for proposal in title_boxes
-            ):
-                titles.append(candidate)
-        if len(titles) == 1 or (not titles and article_label(label.text)):
-            banners[icon.id] = (icon, label, *titles)
-    return banners
-
-
 def _article_banner(blocks):
     icon, label, *titles = blocks
     title = _element(titles[0], subheading=True) if titles else ""
@@ -423,70 +288,27 @@ def _article_banner(blocks):
             f'<div class="article-banner-title">{title}</div></div>')
 
 
-def _section_icon_layout(page, blocks, captions, image_boxes):
-    layout = {}
-    for icon, title in pairwise(blocks):
-        if (icon.kind != "image" or not icon.asset or title.kind != "heading"
-                or icon.id in captions or icon.layout or title.layout or title.caption_for
-                or len(title.sources) != 1):
-            continue
-        icon_box = _original_icon_box(icon, image_boxes)
-        if not icon_box:
-            continue
-        left, top, right, bottom = icon_box
-        if (right - left <= .07 * page.width and bottom - top <= .055 * page.height
-                and _same_row_layout(icon_box, title.sources[0].bbox, page.width) == "inline"):
-            layout[icon.id] = "section-icon"
-            layout[title.id] = "section-title"
-    return layout
-
-
-def _column_intros(blocks, page_width):
-    """Find a shared lead-in above the paired openings of an existing two-column section."""
-    for is_column, group in groupby((block for block in blocks if not block.caption_for),
-                                   key=lambda block: block.layout in COLUMN_LAYOUTS):
-        if not is_column:
-            continue
-        intro, *rest = group
-        if intro.layout == "column-middle" or any(block.layout == "column-middle" for block in rest):
-            continue
-        left = next((block for block in rest if block.layout == "column-left"), None)
-        right = next((block for block in rest if block.layout == "column-right"), None)
-        if not all(block and block.kind in ("text", "heading") and not block.align_page_numbers
-                   and len(block.sources) == 1
-                   for block in (intro, left, right)):
-            continue
-        label, left_box, right_box = (block.sources[0].bbox for block in (intro, left, right))
-        if (label[3] <= min(left_box[1], right_box[1])
-                and same_row_gap(left_box, right_box, page_width) is not None):
-            yield intro.id
-
-
-def _flow_blocks(page, blocks):
+def _flow_blocks(page, blocks, structure):
     previous_bottom = None
     has_columns = any(block.layout in COLUMN_LAYOUTS for block in blocks)
     gutter = _left_note_gutter(page, blocks)
-    imprint_fields = _imprint_fields(blocks, page.width)
-    paired_header = _paired_header(page, blocks)
     captions = defaultdict(list)
     for block in blocks:
         if block.caption_for:
             captions[block.caption_for].append(block)
-    image_boxes = [proposal.source.bbox for proposal in page.proposals if proposal.kind == "image"]
-    column_intros = set(_column_intros(blocks, page.width))
-    banners = _article_banners(page, blocks, captions, column_intros)
-    banner_content = {block.id for banner in banners.values() for block in banner[1:]}
-    section_layout = _section_icon_layout(page, blocks, captions, image_boxes)
+    by_id = {block.id: block for block in blocks}
+    banner_content = {identifier for banner in structure.article_banners.values() for identifier in banner}
     has_heading = False
     for index, block in enumerate(blocks):
         if block.caption_for or block.id in banner_content:
             continue
-        if banner := banners.get(block.id):
+        if banner_ids := structure.article_banners.get(block.id):
+            banner = [block, *(by_id[identifier] for identifier in banner_ids)]
             yield None, _article_banner(banner)
             has_heading = True
             previous_bottom = max(previous_bottom or 0, *(source.bbox[3] for item in banner for source in item.sources))
             continue
-        placement = None if block.id in column_intros else block.layout or section_layout.get(block.id)
+        placement = None if block.id in structure.column_intros else block.layout or structure.section_layout.get(block.id)
         heading = block.kind == "heading"
         subheading = (placement in SECTION_TITLES or
                       (heading and has_columns and (has_heading or placement in COLUMN_LAYOUTS)))
@@ -496,9 +318,9 @@ def _flow_blocks(page, blocks):
             style = ""
         else:
             neighbors = (blocks[index - 1], blocks[index + 1]) if 0 < index < len(blocks) - 1 else ()
-            style = _flow_style(block, page, previous_bottom, gutter, neighbors, imprint_fields.get(block.id))
-        if block.id in paired_header:
-            yield paired_header[block.id], _element(block)
+            style = _flow_style(block, page, previous_bottom, gutter, neighbors, structure.imprint_fields.get(block.id))
+        if header_side := structure.paired_header.get(block.id):
+            yield header_side, _element(block)
         elif group := captions.get(block.id):
             if block.asset and block.layout in COLUMN_LAYOUTS:
                 x0, _, x1, _ = block.asset.source.bbox
@@ -510,7 +332,8 @@ def _flow_blocks(page, blocks):
             attrs = f' style="{_attr(style)}"' if style else ""
             yield block.layout, f'<div class="book-figure"{attrs}>{parts}</div>'
         else:
-            yield placement, _element(block, style, subheading=subheading, imprint_field=imprint_fields.get(block.id))
+            yield placement, _element(block, style, subheading=subheading,
+                                      imprint_field=structure.imprint_fields.get(block.id))
         has_heading |= heading
         previous_bottom = max(previous_bottom or 0, *(source.bbox[3] for source in block.sources))
 
@@ -561,9 +384,9 @@ def _layout_category(item):
     return None
 
 
-def _notes(page):
+def _notes(page, structure):
     parts = []
-    for group in note_groups(page):
+    for group in note_groups(page, structure):
         if len(group) > 1:
             spans = " ".join(_element(item, inline_note=True) for item in group)
             parts.append(f'<div class="note-margin note-entry">{spans}</div>')
@@ -575,10 +398,11 @@ def _notes(page):
 def page_xhtml(book, page):
     marker = (f'<span epub:type="pagebreak" role="doc-pagebreak" id="page-{page.number}" '
               f'aria-label="{page.number}"></span>')
-    content = [block for block in page.blocks if not block.annotation and not block.folio]
+    structure = page_structure(page)
     body = marker + "".join(_layout_group(category, blocks)
-                            for category, blocks in groupby(_flow_blocks(page, content), _layout_category))
-    notes = _notes(page)
+                            for category, blocks in groupby(_flow_blocks(page, page.content_blocks, structure),
+                                                            _layout_category))
+    notes = _notes(page, structure)
     if notes:
         body += f'<aside class="page-notes">{notes}</aside>'
     labels = "".join(_element(block) for block in page.blocks if block.folio == "label")

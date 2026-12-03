@@ -14,6 +14,11 @@ x-runtime: &runtime
     HF_HUB_OFFLINE: "1"
   volumes:
     - workbooks:/data
+    - type: bind
+      source: ./bookforge-data/jobs
+      target: /data/jobs
+      bind:
+        create_host_path: false
     - models:/models
   depends_on:
     db:

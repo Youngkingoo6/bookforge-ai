@@ -11,12 +11,12 @@ from zipfile import ZipFile
 import pymupdf as pdf
 
 from bookforge.convert import export, prepare, read_revision, refine_book, revise, undo_change
-from bookforge.epub import _same_row_layout, page_xhtml
+from bookforge.epub import page_xhtml
 from bookforge.review import active_page_changes, describe_change, latest_manual_changes, review_chain
 from bookforge.extract import _scan_blocks, digest_file, scan_text
 from bookforge.ir import Asset, Block, Book, Page, Proposal, SourceRef
 from bookforge.notes import classify_margin_notes, note_groups
-from bookforge.scan_layout import apply_scanned_layout, survey_panel_repairs
+from bookforge.scan_layout import _same_row_layout, apply_scanned_layout, page_structure, survey_panel_repairs
 
 ROOT = Path(__file__).resolve().parents[1]
 JAR = ROOT / ".tools/epubcheck-5.4.0/epubcheck.jar"
@@ -172,6 +172,8 @@ class CoreAcceptance(unittest.TestCase):
             self.assertEqual(groups(marked), [[first], [term, definition]])
             moved = revise(work, marked.revision, 1, note_action={"block": definition, "action": "up"}, manual=True)
             self.assertEqual(groups(moved), [[term, definition], [first]])
+            stored = read_revision(work, moved.revision)[0]
+            self.assertEqual(stored.pages[0].structure.note_groups, [[term, definition], [first]])
             removed = revise(work, moved.revision, 1, note_action={"block": term, "action": "delete"}, manual=True)
             self.assertEqual(groups(removed), [[first]])
             self.assertEqual(len(removed.pages[0].omissions), 2)
@@ -318,12 +320,50 @@ class CoreAcceptance(unittest.TestCase):
         self.assertEqual(body[1].text, intro)
         self.assertEqual([[item.get("id") for item in cell] for cell in body[2].findall(".//{*}td")],
                          [["p1-2"], ["p1-3"]])
+        page.structure = page_structure(page)
+        self.assertEqual(page.structure.column_intros, ["p1-1"])
+        reloaded = Page.model_validate_json(page.model_dump_json())
+        self.assertEqual(page_xhtml(book, reloaded), page_xhtml(book, page))
+        page.structure = None
 
         for bbox in [(265, 432, 430, 459), (265, 475, 430, 500), (230, 470, 430, 495)]:
             with self.subTest(right_bbox=bbox):
                 page.blocks[2].sources = [SourceRef(page=1, bbox=bbox)]
                 body = ET.fromstring(page_xhtml(book, page)).find("{*}body")
                 self.assertEqual(body[1].find(".//{*}td")[0].get("id"), "p1-1")
+
+    def test_page_layout_keeps_columns_captions_and_notes_at_different_page_sizes(self):
+        def make_page(x_scale, y_scale):
+            def source(box):
+                x0, y0, x1, y1 = box
+                return SourceRef(page=1, bbox=(x0*x_scale, y0*y_scale, x1*x_scale, y1*y_scale))
+
+            rows = [
+                ("Left one", (40, 35, 215, 48)), ("Right one", (265, 38, 430, 53)),
+                ("Left two", (40, 51, 215, 74)), ("Right two", (265, 59, 430, 76)),
+                ("Image credit: Illustrations", (150, 160, 350, 172)),
+                ("A resource is scarce when its supply is limited. " * 2, (100, 220, 430, 259)),
+                ("scarce:", (33, 224, 88, 234)), ("In limited supply", (34, 238, 85, 251)),
+            ]
+            blocks = [Block(id=f"p1-{i}", kind="text", text=text, sources=[source(box)])
+                      for i, (text, box) in enumerate(rows, 1)]
+            figure = source((55, 91, 445, 153))
+            blocks.insert(4, Block(id="p1-9", kind="image", sources=[figure],
+                                   asset=Asset(sha256="0" * 64, media_type="image/png", source=figure, method="render")))
+            return Page(number=1, width=500*x_scale, height=700*y_scale, rotation=0, blocks=blocks)
+
+        for x_scale, y_scale in ((1, 1), (.45, .30), (1.5, 2)):
+            with self.subTest(x_scale=x_scale, y_scale=y_scale):
+                page = make_page(x_scale, y_scale)
+                original_sources = {block.id: block.sources for block in page.blocks}
+                apply_scanned_layout(page)
+                self.assertEqual([(b.id, b.layout) for b in page.blocks[:4]], [
+                    ("p1-1", "column-left"), ("p1-3", "column-left"),
+                    ("p1-2", "column-right"), ("p1-4", "column-right"),
+                ])
+                self.assertEqual(next(b for b in page.blocks if b.id == "p1-5").caption_for, "p1-9")
+                self.assertEqual(page_structure(page).note_groups, [["p1-7", "p1-8"]])
+                self.assertEqual({block.id: block.sources for block in page.blocks}, original_sources)
 
     def test_section_icons_are_paired_by_original_coordinates(self):
         def pair(number, image_box, title_box, label):
@@ -400,8 +440,9 @@ class CoreAcceptance(unittest.TestCase):
             self.assertEqual(publisher_row.find(".//*[@class='imprint-value']").text, "示例")
             changed = revise(work, book.revision, 1, page_source=xhtml.replace("A &amp; B", "B &amp; C"))
             self.assertEqual(changed.pages[0].blocks[1].text, "书　名  B & C")
-            changed.pages[0].blocks[2].text = "普通正文"
-            self.assertNotIn('class="imprint-row"', page_xhtml(changed, changed.pages[0]))
+            regular = revise(work, changed.revision, 1, text_edit={"block": isbn.id, "text": "普通正文"})
+            self.assertEqual(regular.pages[0].structure.imprint_fields, {})
+            self.assertNotIn('class="imprint-row"', page_xhtml(regular, regular.pages[0]))
 
     def test_reflow_keeps_the_shared_left_edge_of_contact_lines(self):
         rows = [
@@ -446,14 +487,12 @@ class CoreAcceptance(unittest.TestCase):
                 refine_book(work, book.revision, {1: {"source_crops": [{**crop, "bbox": [20, y0, 140, y0+18]}]}},
                             recover_regions=False)
 
-            data = book.model_dump()
-            for block, column in zip(data["pages"][0]["blocks"][:3], ("left", "middle", "right"), strict=True):
-                block["layout"] = f"column-{column}"
-            for serial, (block, value) in enumerate(zip(data["pages"][0]["blocks"][3:],
-                                                       ("Term:", "The definition."), strict=True)):
-                block.update(text=value, annotation="margin",
-                             sources=[{"page": 1, "bbox": [340, 100+serial*14, 405, 112+serial*14]}])
-            sample = Book.model_validate(data)
+            edits = {block.id: {"layout": f"column-{column}"}
+                     for block, column in zip(blocks[:3], ("left", "middle", "right"), strict=True)}
+            for serial, (block, value) in enumerate(zip(blocks[3:], ("Term:", "The definition."), strict=True)):
+                edits[block.id] = {"text": value, "annotation": "margin",
+                                   "sources": [{"page": 1, "bbox": [340, 100+serial*14, 405, 112+serial*14]}]}
+            sample = refine_book(work, book.revision, {1: {"edits": edits}}, recover_regions=False)
             parsed = ET.fromstring(page_xhtml(sample, sample.pages[0]))
             self.assertEqual(len(parsed.findall(".//{*}table[@class='layout-columns cols-3']//{*}td")), 3)
             note = parsed.find(".//{*}div[@class='note-margin note-entry']")
