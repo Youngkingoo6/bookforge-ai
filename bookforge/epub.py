@@ -11,7 +11,7 @@ from .layout_settings import LAYOUT
 from .list_markers import LIST_MARKER
 from .notes import note_groups, page_without_numeric_margin_notes
 from .scan_layout import (PAGE_REFERENCE, figure_caption_links, footer_block_ids, footer_row_numbers,
-                          page_structure, relative_box, row_alignments)
+                          page_structure, relative_box, row_alignments, standalone_picture_ids)
 
 
 def _em(value):
@@ -34,11 +34,11 @@ def epub_style(layout=LAYOUT):
 .page-item > * {{ margin: 0; max-width: 100%; }}
 .page-notes {{ font-size: {_em(layout.note_font_size)}; }}
 .flow-text.figure-caption {{ font-size: {_em(layout.note_font_size)} !important; }}
-.page-band.with-captioned-image {{ flex-wrap: wrap; align-items: flex-start; }}
-.with-captioned-image > .page-lane {{ flex: 1 1 10em; }}
-.with-captioned-image > .picture-lane {{ flex: 0 0 auto; width: min-content; max-width: 100%; }}
-.picture-lane .captioned-picture {{ overflow-x: auto; }}
-.picture-lane .captioned-picture img:not([width]) {{ max-width: none; width: auto; }}
+.page-band.with-picture {{ flex-wrap: wrap; align-items: flex-start; }}
+.with-picture > .page-lane {{ flex: 1 1 10em; }}
+.with-picture > .picture-lane {{ flex: 0 0 auto; width: min-content; max-width: 100%; }}
+.picture-lane .captioned-picture, .picture-lane .standalone-picture {{ overflow-x: auto; }}
+.picture-lane .captioned-picture img:not([width]), .picture-lane .standalone-picture img:not([width]) {{ max-width: none; width: auto; }}
 .page-notes .note-group {{ display: {"block" if layout.note_flow == "one_per_line" else "inline"}; }}
 .page-notes .page-item, .page-notes .flow-text {{ display: inline; }}
 .page-notes .flow-text {{ font-size: 1em !important; white-space: {"normal" if layout.note_wrap == "auto" else "pre-wrap"}; overflow-wrap: anywhere; }}
@@ -148,7 +148,7 @@ def _reference_text(text, terms):
         yield f'<div class="toc-label">{_emphasis(text[start:], terms)}</div>'
 
 
-def _element(block, layout, non_paragraph_regions, *, page_reference=False, figure_caption=False, captioned_image=False):
+def _element(block, layout, non_paragraph_regions, *, page_reference=False, figure_caption=False, picture_class=""):
     style = block.style
     if style is None and not page_reference:
         style = _indent_style(block, layout, non_paragraph_regions)
@@ -170,9 +170,9 @@ def _element(block, layout, non_paragraph_regions, *, page_reference=False, figu
         return f'<table id="{block.id}"{attrs}><tbody>{rows}</tbody></table>'
     alt = block.label or {"page": "Original page", "table": "Original table", "formula": "Original formula",
                           "vector": "Original drawing", "image": "Original illustration"}[block.kind]
-    figure_class = ' class="captioned-picture"' if captioned_image else ""
+    figure_class = f' class="{picture_class}"' if picture_class else ""
     width = ""
-    if captioned_image and layout.captioned_image_size == "source":
+    if picture_class and layout.captioned_image_size == "source":
         x0, _, x1, _ = block.asset.source.bbox
         # PDF points are 1/72 inch; XHTML image dimensions use 96 CSS pixels per inch.
         width = f' width="{max(1, round((x1 - x0) * 96 / 72))}"'
@@ -186,7 +186,10 @@ def _page_bands(page, layout):
     structure = page_structure(page, layout)
     rows = structure.rows
     captions = figure_caption_links(page, rows, boxes, layout)
-    pictures = {key for key in captions.values() if key in blocks and blocks[key].kind == "image"}
+    picture_classes = dict.fromkeys(standalone_picture_ids(page), "standalone-picture")
+    for key in captions.values():
+        if key in blocks and blocks[key].kind in ("image", "vector"):
+            picture_classes[key] = "captioned-picture"
     page_references = set(structure.page_references)
     alignments = row_alignments(rows, boxes, {block.id for block in page.blocks if block.kind == "text"}, layout)
     footer_rows = footer_row_numbers(page, rows, layout)
@@ -205,12 +208,12 @@ def _page_bands(page, layout):
         lanes = []
         has_picture = False
         for lane in row:
-            picture = layout.captioned_image_size != "fit" and not pictures.isdisjoint(lane)
+            picture = layout.captioned_image_size != "fit" and any(key in picture_classes for key in lane)
             has_picture |= picture
             items = "".join(
                 f'<div class="page-item">{_element(blocks[key], layout, non_paragraph_regions,
                                                    page_reference=key in page_references,
-                                                   figure_caption=key in captions, captioned_image=key in pictures)}</div>'
+                                                   figure_caption=key in captions, picture_class=picture_classes.get(key, ""))}</div>'
                 for key in lane
             )
             lane_class = "page-lane picture-lane" if picture else "page-lane"
@@ -222,7 +225,7 @@ def _page_bands(page, layout):
             lanes.append(f'<div class="{lane_class}"{lane_style}>{items}</div>')
         classes = "page-band toc-columns" if any(page_references.intersection(lane) for lane in row) else "page-band"
         if has_picture:
-            classes += " with-captioned-image"
+            classes += " with-picture"
         bands.append(f'<div class="{classes}" data-align="{alignment}">{"".join(lanes)}</div>')
     return "".join(bands)
 

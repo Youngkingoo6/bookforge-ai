@@ -6,6 +6,7 @@ from math import isclose
 
 import pymupdf as pdf
 
+from .geometry import article_icon_matches, article_label
 from .ir import SECTION_TITLES, PageStructure
 from .layout_settings import LAYOUT
 from .notes import group_notes
@@ -67,6 +68,30 @@ def survey_panel_crops(page):
 def relative_box(block, page):
     x0, y0, x1, y1 = bounds(block)
     return x0 / page.width, y0 / page.height, x1 / page.width, y1 / page.height
+
+
+def standalone_picture_ids(page):
+    """Use source provenance to distinguish illustrations from image-based OCR fallbacks."""
+    charts = [pdf.Rect(p.source.bbox) for p in page.proposals if p.kind in ("chart", "table")]
+    images = [pdf.Rect(p.source.bbox) for p in page.proposals if p.kind == "image"]
+    section_labels = [bounds(b) for b in page.blocks if article_label(b.text) or b.text == "参考资料"]
+    pictures = set()
+    for block in page.blocks:
+        if block.kind not in ("image", "vector") or block.layout == "section-icon" or block.annotation:
+            continue
+        if block.reason == "review_preserved_qr" or re.search(r"二维码|扫码答题|\bQR\s*code\b", block.label or "", re.I):
+            pictures.add(block.id)
+            continue
+        frame = pdf.Rect(block.asset.source.bbox)
+        if (any(frame.contains(chart) for chart in charts)
+                or any(article_icon_matches(frame, label, page.width, page.height) for label in section_labels)):
+            continue
+        if block.reason in (None, "ocr_image_source_region"):
+            pictures.add(block.id)
+        elif block.reason in ("review_source_region", "verified_source_region") and any(
+                (frame & image).get_area() >= .85 * max(frame.get_area(), image.get_area()) for image in images):
+            pictures.add(block.id)
+    return pictures
 
 
 def figure_caption_links(page, rows, boxes, layout):

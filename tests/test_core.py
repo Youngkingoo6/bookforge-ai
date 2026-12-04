@@ -679,6 +679,35 @@ class CoreAcceptance(unittest.TestCase):
         page.blocks[1].caption_for = image.id
         self.assertEqual(caption_ids(linked), ["p1-2"])
 
+    def test_standalone_illustrations_and_qr_codes_share_picture_sizing(self):
+        cases = [
+            ("image", None, None, True),
+            ("vector", None, None, True),
+            ("image", "ocr_image_source_region", None, True),
+            ("image", "review_source_region", "即测即评（扫码答题）", True),
+            ("image", "verified_source_region", "QR Code", True),
+            ("image", "ocr_chart_source_region", None, False),
+            ("image", "ocr_region_needs_review", None, False),
+            ("page", "review_source_image", None, False),
+        ]
+        for kind, reason, label, sized in cases:
+            with self.subTest(kind=kind, reason=reason, label=label):
+                source = SourceRef(page=1, bbox=(20, 40, 92, 112))
+                asset = Asset(sha256="0" * 64, media_type="image/png", source=source, method="render")
+                block = Block(id="p1-1", kind=kind, reason=reason, label=label, sources=[source], asset=asset)
+                page = Page(number=1, width=500, height=700, rotation=0, blocks=[block])
+                book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="zh",
+                            rights="Original test fixture", pages=[page])
+                dom = ET.fromstring(page_xhtml(book, page))
+                self.assertEqual(dom.find(".//{*}img").get("width"), "96" if sized else None)
+                self.assertNotIn("figure-caption", page_xhtml(book, page))
+                if reason == "ocr_image_source_region":
+                    block.reason = "review_source_region"
+                    page.proposals = [Proposal(engine="mineru", version="test", kind="image", source=source)]
+                    self.assertIn('width="96"', page_xhtml(book, page))
+                    page.proposals.append(Proposal(engine="mineru", version="test", kind="chart", source=source))
+                    self.assertNotIn('width="96"', page_xhtml(book, page))
+
     def test_section_icons_are_paired_by_original_coordinates(self):
         def pair(number, image_box, title_box, label):
             image_source = SourceRef(page=1, bbox=image_box)
