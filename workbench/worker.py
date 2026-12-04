@@ -16,7 +16,7 @@ import pymupdf as pdf
 from sqlalchemy import or_, select
 
 from bookforge.adapters import ENGINES, read_document
-from bookforge.convert import export, prepare, revise, undo_change
+from bookforge.convert import export, prepare, restore_reviewed_layout, revise, undo_change
 from bookforge.extract import digest_file
 from bookforge.layout_settings import LayoutSettings
 
@@ -310,6 +310,8 @@ def _perform(job):
         book = prepare(directory / "input.pdf", directory, rights=job.rights, language=job.language,
                        title=job.title, adapters=adapters, prefer_ocr=job.parser == "ocr", preserve_table_images=True,
                        page_ranges=job.page_ranges, layout=layout)
+        if job.revision:
+            book = restore_reviewed_layout(directory, job.revision, book, layout=layout)
         return {"revision": book.revision, "pages": book.pdf_page_count, "export_key": None, "status": "review"}
     if job.action == "review":
         book = revise(directory, job.payload["revision"], job.payload["page"],

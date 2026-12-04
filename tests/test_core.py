@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 import pymupdf as pdf
 
-from bookforge.convert import _apply_page_source, export, prepare, read_revision, refine_book, revise, undo_change
+from bookforge.convert import _apply_page_source, export, prepare, read_revision, refine_book, restore_reviewed_layout, revise, undo_change
 from bookforge.epub import epub_style, page_xhtml
 from bookforge.review import active_page_changes, describe_change, latest_manual_changes, review_chain
 from bookforge.extract import _scan_blocks, digest_file, scan_text
@@ -100,6 +100,66 @@ class CoreAcceptance(unittest.TestCase):
             undone = undo_change(work, edited.revision, 5, edited.revision)
             self.assertEqual(undone.page_by_number(5), stored.page_by_number(5))
             self.assertEqual([page.number for page in undone.pages], selected)
+
+    def test_rescan_keeps_reviewed_geometry_and_undo_uses_new_unreviewed_page(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with pdf.open() as document:
+                for _ in range(2):
+                    document.new_page(width=440, height=400)
+                document.set_toc([[1, "First", 1], [1, "Second", 2]])
+                document.save(root / "input.pdf")
+            work = root / "book"
+            adapter = root / "scan.json"
+
+            def recognize(texts, bbox):
+                adapter.write_text(json.dumps({"metadata": {"producer": {"version": "fixture"}}, "pages": [
+                    {"page_idx": i, "blocks": [{"type": "text", "bbox": bbox, "content": text}]}
+                    for i, text in enumerate(texts)]}))
+                return prepare(root / "input.pdf", work, rights="fixture", prefer_ocr=True, adapters=[("mineru", adapter)])
+
+            base = recognize(["First", "Second"], [.1, .1, .5, .2])
+            first = base.pages[0]
+            edit = {"block": first.blocks[0].id, "text": "Reviewed chapter"}
+            prior = revise(work, base.revision, 1, text_edit=edit, manual=True)
+            cancelled = revise(work, prior.revision, 2, use_source_image=True, manual=True)
+            previous = undo_change(work, cancelled.revision, 2, cancelled.revision)
+
+            # A new recognizer reuses both IDs for text at different source positions.
+            scan = recognize(["New segmentation.", "New second page."], [.2, .3, .85, .45])
+            self.assertNotEqual(scan.pages[0].blocks[0].sources, first.blocks[0].sources)
+            self.assertEqual(scan.pages[0].blocks[0].id, edit["block"])
+            self.assertEqual(scan.pages[1].blocks[0].text, "New second page.")
+            result = restore_reviewed_layout(work, previous.revision, scan)
+            self.assertEqual(result.pages, [prior.pages[0], scan.pages[1]])
+            self.assertEqual(result.outline[1].target, "page-2")
+            self.assertEqual(restore_reviewed_layout(work, result.revision, scan).revision, result.revision)
+            self.assertEqual(restore_reviewed_layout(work, previous.revision, scan).revision, result.revision)
+            self.assertEqual([r["id"] for r in latest_manual_changes(review_chain(work, result.revision))],
+                             [prior.revision])
+
+            edited = revise(work, result.revision, 2, excluded=True, manual=True)
+            undo = undo_change(work, edited.revision, 2, edited.revision)
+            self.assertEqual(undo.pages[1], scan.pages[1])
+            undo = undo_change(work, undo.revision, 1, prior.revision)
+            self.assertEqual(undo.pages, [first, scan.pages[1]])
+            self.assertEqual(restore_reviewed_layout(work, base.revision, scan).revision, scan.revision)
+
+    def test_rescan_restores_batch_outline_crops_and_checks_page_range(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root / "input.pdf")
+            base = prepare(root / "input.pdf", root, rights="fixture")
+            approved = refine_book(root, base.revision,
+                                   {1: {"source_crops": [{"bbox": [35, 70, 165, 105], "label": "Original region"}]}},
+                                   outline=[{"level": 1, "title": "Reviewed", "target": "page-1"}],
+                                   recover_regions=False)
+            restored = restore_reviewed_layout(root, approved.revision, base)
+            self.assertEqual(restored.revision, approved.revision)
+            self.assertEqual(restored.outline, approved.outline)
+            scan = prepare(root / "input.pdf", root, rights="fixture", page_ranges=[[2, 2]])
+            with self.assertRaisesRegex(ValueError, "范围"):
+                restore_reviewed_layout(root, approved.revision, scan)
 
     def test_survey_crop_keeps_graph_and_credit_while_excluding_adjacent_prose(self):
         def text_block(index, box, text):

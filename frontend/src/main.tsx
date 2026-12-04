@@ -772,7 +772,7 @@ function RescanDialog({ available, busy, error, onClose, onStart }: {
       }
     }}>
       <div className="dialog-heading"><div><h2 id="rescan-title">OCR 重新识别</h2>
-        <p>重扫完成后切换到新版本，已有人工修正保存在原版本中。</p></div>
+        <p>重扫时保留已校订页的文字、图片和排版，其余页使用本次识别结果。</p></div>
         <IconButton label="关闭" disabled={busy} onClick={() => dialog.current?.close()}><X size={19} /></IconButton>
       </div>
       <ScanModeField available={available} />

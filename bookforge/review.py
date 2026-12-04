@@ -9,9 +9,11 @@ from .notes import edit_note
 
 def review_chain(workspace, revision):
     records = []
+    seen = set()
     while revision:
-        if not re.fullmatch(r"[0-9a-f]{64}", revision):
+        if revision in seen or not re.fullmatch(r"[0-9a-f]{64}", revision):
             raise ValueError("修正记录版本无效")
+        seen.add(revision)
         path = workspace / "revisions" / revision / "review.json"
         if not path.is_file():
             break
@@ -142,6 +144,11 @@ def _merge_blocks(current, before, after):
 
 
 def replay_page(workspace, chain, page, skip):
+    # An unreviewed page adopted from a later scan has a new undo baseline.
+    for index in range(len(chain) - 1, -1, -1):
+        if page in chain[index].get("adopted_pages", ()):
+            chain = chain[index + 1:]
+            break
     events = [record for record in chain if _applies_to_page(record, page) and "reverts" not in record]
     active = active_page_changes(chain, page)
     if not any(record["id"] == skip for record in active):

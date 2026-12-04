@@ -21,7 +21,7 @@ from .extract import ALLOWED_TEXT, _fallback, _image, build_book, digest_file, i
 from .ir import Block, Book, OmittedRegion, OutlineEntry, SourceRef
 from .layout_settings import LAYOUT
 from .notes import classify_margin_notes, edit_note, margin_number_ids, page_without_numeric_margin_notes
-from .review import delete_line, replay_page, review_chain
+from .review import active_page_changes, delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
 EXTRACTOR_VERSION = "32"
@@ -169,6 +169,82 @@ def prepare(source, workspace, *, rights, language="en", title=None, adapters=()
             _write_bookir(directory, book, layout)
             _json(directory / "quality.json", _report(book))
             _replace_directory(directory, revisions / revision)
+        return book
+
+
+def _rescan_outline(reference, pages):
+    """Keep the reviewed navigation tied to its original PDF regions across OCR segmentation changes."""
+    original = {page.number: page for page in reference.pages}
+    outline = []
+    for entry in reference.outline:
+        number = entry.source.page
+        page = pages[number]
+        if page == original[number] or entry.target == f"page-{number}":
+            outline.append(entry)
+            continue
+        source_block = next((b for b in original[number].blocks if b.id == entry.target), None)
+        candidates = [b.id for b in page.blocks if source_block and b.kind == source_block.kind
+                      and b.sources == source_block.sources]
+        target = candidates[0] if len(candidates) == 1 else f"page-{number}"
+        outline.append(entry.model_copy(update={"target": target}))
+    return outline
+
+
+def restore_reviewed_layout(workspace, previous, scan, *, layout=LAYOUT):
+    """Combine a new extraction with the accepted pages of the same original PDF."""
+    workspace = Path(workspace)
+    if scan.revision == previous:
+        return scan
+    with _lock(workspace):
+        prior, prior_assets = read_revision(workspace, previous)
+        prior = prior.without_unselected_pages()
+        fresh = scan.without_unselected_pages()
+        old_pages = {page.number: page for page in prior.pages}
+        pages = {page.number: page for page in fresh.pages}
+        if (prior.source_sha256 != fresh.source_sha256 or prior.pdf_page_count != fresh.pdf_page_count
+                or old_pages.keys() != pages.keys()):
+            raise ValueError("原 PDF 或识别范围已变化，无法恢复原项目校订")
+        chain = review_chain(workspace, previous)
+        if prior.parent_revision and (not chain or chain[-1]["parent"] != prior.parent_revision):
+            raise ValueError("原校订记录不完整，无法恢复排版")
+        if not chain:
+            return scan
+        base, _ = read_revision(workspace, chain[0]["parent"])
+        if base.parent_revision:
+            raise ValueError("校订历史缺少原始识别版本，无法恢复排版")
+        keep = {n for n in pages if active_page_changes(chain, n)}
+        for n in keep:
+            old, new = old_pages[n], pages[n]
+            if (old.width, old.height, old.rotation) != (new.width, new.height, new.rotation):
+                raise ValueError(f"第 {n} 页的原页坐标已变化，无法恢复校订")
+            pages[n] = old
+        # A batch review can supply an explicit outline, including an empty one.
+        keep_outline = any("pages" in record for record in chain) or bool(keep and prior.outline)
+        reference = prior if keep_outline else fresh
+        outline = _rescan_outline(reference, pages)
+        adopted = [n for n in pages if n not in keep and pages[n] != old_pages[n]]
+        if not adopted and outline == prior.outline:
+            return prior
+
+        revision = _key("restore-reviewed-layout", 1, previous, fresh.revision, layout.grouping_values())
+        if (workspace / "revisions" / revision).is_dir():
+            return read_revision(workspace, revision)[0]
+        book = Book.model_validate({**fresh.model_dump(exclude={"pages", "outline"}), "pages": list(pages.values()),
+                                    "outline": outline, "parent_revision": previous, "revision": revision})
+        scan_assets = workspace / "revisions" / scan.revision / "assets"
+        with TemporaryDirectory(dir=workspace) as tmp:
+            directory = Path(tmp) / "revision"
+            assets = directory / "assets"
+            assets.mkdir(parents=True)
+            reviewed_assets = _assets(prior)
+            for name in _assets(book):
+                source = prior_assets if name in reviewed_assets else scan_assets
+                os.link(source / name, assets / name)
+            _write_bookir(directory, book, layout)
+            _json(directory / "quality.json", _report(book))
+            _json(directory / "review.json", {"parent": previous, "scan_revision": scan.revision,
+                                              "adopted_pages": adopted})
+            _replace_directory(directory, workspace / "revisions" / revision)
         return book
 
 

@@ -116,5 +116,19 @@
       236
     ],
     "composite_example": 98
+  },
+  "rescan_restore": {
+    "original": "613b4f74ad845e2592e1c638fc49ee55be949e3f8d3885efb2fa988734afa07f",
+    "restored": "613b4f74ad845e2592e1c638fc49ee55be949e3f8d3885efb2fa988734afa07f",
+    "ocr_batches": 36,
+    "pages": 566,
+    "toc": 369,
+    "identical_epub_resources": 1084,
+    "repeated_scan_stable": true,
+    "epubcheck": "Validating using EPUB version 3.4 rules.\nNo errors or warnings detected.\nMessages: 0 fatals / 0 errors / 0 warnings / 0 infos\n\nEPUBCheck completed",
+    "tests_passed": 63,
+    "frontend_build": "passed",
+    "live_rescan_dialog": "verified",
+    "test_scope": "isolated worker with existing Advanced OCR checkpoints"
   }
 }

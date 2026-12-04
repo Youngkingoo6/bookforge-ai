@@ -30,6 +30,18 @@ PYTHONPATH=. .venv-workbench/bin/python scripts/verify_reviewed_epub.py "$job" "
 node scripts/audit-rendered-pages.mjs "$audit/release" "$audit/browser-repeat.json"
 ```
 
+## 重扫恢复排版
+
+同一项目使用「OCR 重新识别」后，有效的校订按原 PDF 页保留，包括签名与图表裁切、跨栏顺序、页末边注和跳过的空白页。未校订页读入新 OCR。恢复时校验来源与页码范围，跨版目录锚点按原区域匹配。原人工修正记录仍可撤销；对已改用新识别结果的页，后续修正以新识别结果为撤销基准。
+
+全书项目在隔离目录走工作台 worker 的重扫流程，复用 36 个 Advanced 检查点。566 页的预览源码和收录状态、369 项目录、人工修正记录均与现行正式版一致。再次重扫返回同一修订 `613b4f74`。重建 EPUB 后，1,084 个 XHTML、CSS、图像资源逐一比对一致，EPUBCheck 零错误、零警告。63 项自动化测试通过，另覆盖 OCR 文字及坐标变化、同一块编号被重复使用、重试、撤销和页码范围不一致。前端构建通过，已在实际工作台检查重扫对话框。项目内的重扫完成后进入复核状态，可按原流程导出。
+
+从仓库根目录可用以下命令独立复验。脚本在临时目录读取项目的有效检查点和修订，不调用正式项目的重扫接口。
+
+```bash
+docker exec -i bookforge-api-1 python - 5bad4e65-075c-42e2-9337-a9699dfe485a < scripts/check_rescan_restore.py
+```
+
 ## 从这里继续
 
 | 工作内容 | 当前项目或入口 | 最近核对的结果 |
