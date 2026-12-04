@@ -32,6 +32,12 @@ def epub_style(layout=LAYOUT):
 .page-item + .page-item {{ margin-top: {_em(layout.item_gap)}; }}
 .page-item > * {{ margin: 0; max-width: 100%; }}
 .page-notes {{ font-size: {_em(layout.note_font_size)}; }}
+.flow-text.figure-caption {{ font-size: {_em(layout.note_font_size)} !important; }}
+.page-band.with-captioned-image {{ flex-wrap: wrap; align-items: flex-start; }}
+.with-captioned-image > .page-lane {{ flex: 1 1 10em; }}
+.with-captioned-image > .picture-lane {{ flex: 0 0 auto; width: min-content; max-width: 100%; }}
+.picture-lane figure {{ overflow-x: auto; }}
+.picture-lane figure img {{ max-width: none; width: auto; }}
 .page-notes .note-group {{ display: {"block" if layout.note_flow == "one_per_line" else "inline"}; }}
 .page-notes .page-item, .page-notes .flow-text {{ display: inline; }}
 .page-notes .flow-text {{ font-size: 1em !important; white-space: {"normal" if layout.note_wrap == "auto" else "pre-wrap"}; overflow-wrap: anywhere; }}
@@ -141,7 +147,7 @@ def _reference_text(text, terms):
         yield f'<div class="toc-label">{_emphasis(text[start:], terms)}</div>'
 
 
-def _element(block, layout, non_paragraph_regions, *, page_reference=False):
+def _element(block, layout, non_paragraph_regions, *, page_reference=False, figure_caption=False):
     style = block.style
     if style is None and not page_reference:
         style = _indent_style(block, layout, non_paragraph_regions)
@@ -155,7 +161,8 @@ def _element(block, layout, non_paragraph_regions, *, page_reference=False):
         if block.reason == "review_text_math_subscript":
             content = re.sub(r"([A-Za-z])_\{([A-Za-z0-9]{1,4}|[\u4e00-\u9fff]{1,4})\}", r"\1<sub>\2</sub>", content)
             content = re.sub(r"([A-Za-z₀-₉])\^\{([A-Za-z])\}", r"\1<sup>\2</sup>", content)
-        return f'<{tag} id="{block.id}" class="flow-text"{attrs}>{content}</{tag}>'
+        classes = "flow-text figure-caption" if figure_caption or block.caption_for else "flow-text"
+        return f'<{tag} id="{block.id}" class="{classes}"{attrs}>{content}</{tag}>'
     if block.cells is not None:
         rows = "".join("<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>"
                        for row in block.cells)
@@ -164,6 +171,26 @@ def _element(block, layout, non_paragraph_regions, *, page_reference=False):
                           "vector": "Original drawing", "image": "Original illustration"}[block.kind]
     return (f'<figure id="{block.id}"{attrs}><img class="{block.kind}" src="assets/{block.asset.filename}" '
             f'alt="{_attr(alt)} · {block.sources[0].page}"/></figure>')
+
+
+def _picture_lane(lane, blocks, boxes):
+    """Recognize a picture followed by its captions in the same source column."""
+    image, *captions = (blocks[key] for key in lane)
+    if image.kind != "image" or not captions:
+        return False
+    if all(block.caption_for == image.id for block in captions):
+        return True
+    # Older OCR revisions stored both the description and image credit as ordinary text.
+    if not re.match(r"^图片来源\s*[:：]", (captions[-1].text or "").strip()):
+        return False
+    left, _, right, bottom = boxes[image.id]
+    for block in captions:
+        x0, y0, x1, y1 = boxes[block.id]
+        if (block.kind != "text" or block.folio or block.annotation or block.caption_for not in (None, image.id)
+                or abs(x0 - left) > .012 or x1 > right + .012 or not -.004 <= y0 - bottom <= .02):
+            return False
+        bottom = y1
+    return True
 
 
 def _page_bands(page, layout):
@@ -187,14 +214,21 @@ def _page_bands(page, layout):
                 number_lanes = [[key for key in lane if key in numbers] for lane in row]
                 row = [lane for lane in (*text_lanes, *number_lanes) if lane]
         lanes = []
+        has_picture = False
         for lane in row:
+            picture = _picture_lane(lane, blocks, boxes)
+            has_picture |= picture
             items = "".join(
                 f'<div class="page-item">{_element(blocks[key], layout, non_paragraph_regions,
-                                                   page_reference=key in page_references)}</div>'
+                                                   page_reference=key in page_references,
+                                                   figure_caption=picture and key != lane[0])}</div>'
                 for key in lane
             )
-            lanes.append(f'<div class="page-lane">{items}</div>')
+            lane_class = "page-lane picture-lane" if picture else "page-lane"
+            lanes.append(f'<div class="{lane_class}">{items}</div>')
         classes = "page-band toc-columns" if any(page_references.intersection(lane) for lane in row) else "page-band"
+        if has_picture:
+            classes += " with-captioned-image"
         bands.append(f'<div class="{classes}" data-align="{alignment}">{"".join(lanes)}</div>')
     return "".join(bands)
 

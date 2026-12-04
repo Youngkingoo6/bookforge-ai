@@ -640,6 +640,33 @@ class CoreAcceptance(unittest.TestCase):
             with self.subTest(x_scale=x_scale, y_scale=y_scale):
                 self.assertEqual(page_structure(make_page(x_scale, y_scale)).rows, expected)
 
+    def test_captioned_picture_keeps_image_and_body_outside_caption_font_rule(self):
+        def source(box):
+            return SourceRef(page=1, bbox=box)
+
+        region = source((45, 490, 182, 583))
+        image = Block(id="p1-1", kind="image", sources=[region],
+                      asset=Asset(sha256="0" * 64, media_type="image/png", source=region, method="render"))
+        rows = [("说明文字", (46, 590, 181, 610)), ("图片来源：示例", (46, 610, 173, 620)),
+                ("相邻正文", (188, 485, 436, 620))]
+        captions_and_body = [Block(id=f"p1-{i}", kind="text", text=text, sources=[source(box)])
+                             for i, (text, box) in enumerate(rows, 2)]
+        page = Page(number=1, width=490, height=700, rotation=0, blocks=[image, *captions_and_body])
+        book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="zh",
+                    rights="Original test fixture", pages=[page])
+
+        def caption_ids():
+            dom = ET.fromstring(page_xhtml(book, page))
+            return [el.get("id") for el in dom.iter() if "figure-caption" in el.get("class", "").split()]
+
+        self.assertEqual(caption_ids(), ["p1-2", "p1-3"])
+        self.assertIn(".flow-text.figure-caption { font-size: .73em", epub_style(LAYOUT.model_copy(
+            update={"note_font_size": .73})))
+        page.blocks[2].text = "普通段落"
+        self.assertEqual(caption_ids(), [])
+        page.blocks[1].caption_for = image.id
+        self.assertEqual(caption_ids(), ["p1-2"])
+
     def test_section_icons_are_paired_by_original_coordinates(self):
         def pair(number, image_box, title_box, label):
             image_source = SourceRef(page=1, bbox=image_box)
