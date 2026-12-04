@@ -9,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 from .extract import digest_file
 from .layout_settings import LAYOUT
 from .list_markers import LIST_MARKER
-from .notes import note_groups
+from .notes import note_groups, page_without_numeric_margin_notes
 from .scan_layout import PAGE_REFERENCE, footer_block_ids, footer_row_numbers, page_structure, relative_box, row_alignments
 
 
@@ -226,8 +226,16 @@ def _page_layout(page, layout):
 
 
 def page_xhtml(book, page, *, layout=LAYOUT):
+    return _render_page(book, page_without_numeric_margin_notes(page, layout), layout)
+
+
+def _render_page(book, page, layout):
     marker = (f'<span epub:type="pagebreak" role="doc-pagebreak" id="page-{page.number}" '
               f'aria-label="{page.number}"></span>')
+    visible = {block.id for block in page.blocks} | {f"page-{page.number}"}
+    for target in dict.fromkeys(entry.target for entry in book.outline if entry.source.page == page.number):
+        if target not in visible:
+            marker += f'<span id="{_attr(target)}"></span>'
     return _xhtml(book.title, book.language, marker + _page_layout(page, layout), page.style)
 
 
@@ -240,6 +248,7 @@ def _write(zipfile, path, content, method=ZIP_DEFLATED):
 def write_epub(book, assets: Path, target: Path, *, layout=LAYOUT):
     manifest, spine, files = [], [], {}
     images = {}
+    omitted_margin_numbers = []
 
     def add(name, media, content, properties=""):
         identifier = f"item{len(manifest) + 1}"
@@ -257,7 +266,9 @@ def write_epub(book, assets: Path, target: Path, *, layout=LAYOUT):
     add("nav.xhtml", "application/xhtml+xml", _xhtml(book.title, book.language, navigation), "nav")
     add("book.css", "text/css", epub_style(layout))
     for page in included:
-        key = add(f"p{page.number}.xhtml", "application/xhtml+xml", page_xhtml(book, page, layout=layout))
+        visible = page_without_numeric_margin_notes(page, layout)
+        omitted_margin_numbers.extend(item.model_dump(mode="json") for item in visible.omissions[len(page.omissions):])
+        key = add(f"p{page.number}.xhtml", "application/xhtml+xml", _render_page(book, visible, layout))
         spine.append(f'<itemref idref="{key}"/>')
         for block in page.blocks:
             if block.asset:
@@ -280,3 +291,4 @@ def write_epub(book, assets: Path, target: Path, *, layout=LAYOUT):
         _write(bundle, "EPUB/package.opf", opf)
         for name, content in files.items():
             _write(bundle, "EPUB/" + name, content.read_bytes() if isinstance(content, Path) else content)
+    return omitted_margin_numbers

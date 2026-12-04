@@ -1005,6 +1005,31 @@ class CoreAcceptance(unittest.TestCase):
             self.assertIn(".note-group { display: inline; }", css)
             self.assertIn("white-space: pre-wrap; overflow-wrap: anywhere", css)
 
+    def test_omit_only_standalone_numeric_margin_notes(self):
+        def block(n, text, x, y, width=25, **roles):
+            return Block(id=f"p1-{n}", kind="text", text=text, **roles,
+                         sources=[SourceRef(page=1, bbox=(x, y, x + width, y + 10))])
+        blocks = [block(1, "A paragraph beside a printed margin number.", 60, 60, 230),
+                  block(2, "１２３４", 6, 60, 18), block(3, "123*", 6, 100, annotation="margin"),
+                  block(4, "017", 5, 370, folio="number"), block(5, "22", 330, 200, annotation="footnote"),
+                  block(6, "Term:", 325, 105, annotation="margin"),
+                  block(7, "42", 325, 117, annotation="margin"), block(8, "0", 325, 150, annotation="margin"),
+                  block(9, "12", 65, 78)]
+        page = Page(number=1, width=400, height=400, rotation=0, blocks=blocks)
+        book = Book(title="Numbers", rights="", language="en", revision="0"*64, source_sha256="0"*64,
+                    pages=[page], outline=[{"source":blocks[7].sources[0], "target":"p1-8", "level":1, "title":"Page"}])
+        html = page_xhtml(book, page)
+        root = ET.fromstring(html)
+        self.assertIsNone(root.find(".//*[@id='p1-2']"))
+        self.assertIsNone(root.find(".//*[@id='p1-8']").text)
+        for n in (1, 3, 4, 5, 6, 7, 9):
+            self.assertEqual(root.find(f".//*[@id='p1-{n}']").text, blocks[n-1].text)
+        _apply_page_source(book, page, html.replace("A paragraph", "The paragraph"), LAYOUT)
+        self.assertTrue(blocks[0].text.startswith("The paragraph"))
+        kept = page_xhtml(book, page, layout=LAYOUT.model_copy(update={"numeric_margin_notes":"keep"}))
+        self.assertIn("１２３４", kept)
+        self.assertEqual(ET.fromstring(kept).find(".//*[@id='p1-8']").text, "0")
+
     def test_page_note_types_and_existing_ocr_revision(self):
         with TemporaryDirectory() as tmp, pdf.open() as document:
             original = document.new_page(width=440, height=520)

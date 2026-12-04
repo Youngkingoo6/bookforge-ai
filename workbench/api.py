@@ -27,7 +27,7 @@ from bookforge.epub import epub_style, page_xhtml
 from bookforge.extract import digest_file, inspect_pdf
 from bookforge.ir import BlockId
 from bookforge.layout_settings import LAYOUT, LayoutSettings
-from bookforge.notes import margin_number_ids, note_groups
+from bookforge.notes import margin_number_ids, note_groups, page_without_numeric_margin_notes
 from bookforge.review import describe_change, latest_manual_changes, review_chain
 
 from .progress import mineru_progress
@@ -446,6 +446,7 @@ def page_info(identifier: UUID, number: int):
     with Session() as session:
         job = _job(session, identifier)
     _, page = _current_page(job, number)
+    page = page_without_numeric_margin_notes(page, read_layout_settings())
     return {**page.model_dump(mode="json"),
             "note_groups": [[block.id for block in group] for group in note_groups(page)],
             "margin_numbers": list(margin_number_ids(page))}

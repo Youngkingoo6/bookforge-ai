@@ -20,7 +20,7 @@ from .epub import page_xhtml, write_epub
 from .extract import ALLOWED_TEXT, _fallback, _image, build_book, digest_file, inspect_pdf, scan_text, uniform_region
 from .ir import Block, Book, OmittedRegion, OutlineEntry, SourceRef
 from .layout_settings import LAYOUT
-from .notes import classify_margin_notes, edit_note, margin_number_ids
+from .notes import classify_margin_notes, edit_note, margin_number_ids, page_without_numeric_margin_notes
 from .review import delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
@@ -292,7 +292,8 @@ def _apply_page_source(book, page, source, layout):
             or _tree_signature(edited[0]) != _tree_signature(before_head)):
         raise ValueError("请保留 XHTML 根元素和 head，只编辑 body 内的文字和样式")
     body = edited[1]
-    block_ids = {block.id for block in page.blocks}
+    visible_blocks = page_without_numeric_margin_notes(page, layout).blocks
+    block_ids = {block.id for block in visible_blocks}
     body_style = body.attrib.pop("style", "")
     before_body.attrib.pop("style", None)
     if _editable_structure(body, block_ids) != _editable_structure(before_body, block_ids):
@@ -300,7 +301,7 @@ def _apply_page_source(book, page, source, layout):
     page.style = _inline_style(body_style)
     original_blocks = {node.get("id"): node for node in before_body.iter() if node.get("id") in block_ids}
     edited_blocks = {node.get("id"): node for node in body.iter() if node.get("id") in block_ids}
-    for block in page.blocks:
+    for block in visible_blocks:
         before, changed = original_blocks[block.id], edited_blocks[block.id]
         before_style = before.attrib.get("style", "")
         after_style = changed.attrib.get("style", "")
@@ -696,7 +697,7 @@ def export(workspace, revision, epubcheck, *, kindle=False, layout=LAYOUT):
         with TemporaryDirectory(dir=workspace) as tmp:
             staging = Path(tmp) / "export"
             staging.mkdir()
-            write_epub(book, assets, staging / "book.epub", layout=layout)
+            omitted_margin_numbers = write_epub(book, assets, staging / "book.epub", layout=layout)
             try:
                 _run(["java", "-jar", str(epubcheck), "--failonwarnings", str(staging / "book.epub")],
                      staging / "epubcheck.txt", 180)
@@ -709,6 +710,7 @@ def export(workspace, revision, epubcheck, *, kindle=False, layout=LAYOUT):
                         (staging / name).replace(diagnostics / f"{key}-{name}")
                 raise
             _json(staging / "manifest.json", {"revision": revision, "validator_sha256": validator,
+                 "omitted_margin_numbers": omitted_margin_numbers,
                  "calibre": calibre_version, "files": {name: digest_file(staging / name) for name in sorted(expected)}})
             _replace_directory(staging, target)
         return target

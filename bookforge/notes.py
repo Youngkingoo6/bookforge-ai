@@ -58,7 +58,7 @@ def note_groups(page, structure=None):
 def margin_number_ids(page, *, include_annotations=False):
     for block in page.blocks:
         if (block.folio or (block.annotation and not include_annotations)
-                or not re.fullmatch(r"[0-9]{1,3}", (block.text or "").strip())):
+                or not (block.text or "").strip().isdecimal()):
             continue
         x0, y0, x1, y1 = block.sources[0].bbox
         narrow = x1 - x0 < .05 * page.width and (x1 < .10 * page.width or x0 > .89 * page.width)
@@ -66,6 +66,44 @@ def margin_number_ids(page, *, include_annotations=False):
                             and x0 > .85 * page.width and x1 > .90 * page.width)
         if (narrow or joined_to_symbol) and .08 * page.height < y0 < y1 < .90 * page.height:
             yield block.id
+
+
+def page_without_numeric_margin_notes(page, layout):
+    if layout.numeric_margin_notes == "keep":
+        return page
+    groups = note_groups(page)
+    grouped = {block.id for group in groups for block in group}
+    omit = {block.id for group in groups
+            if all(block.annotation == "margin" and (block.text or "").strip().isdecimal() for block in group)
+            for block in group if not (block.folio or block.caption_for)}
+    edge_numbers = set(margin_number_ids(page))
+    prose = [block.sources[0].bbox for block in page.blocks if block.kind == "text" and not block.annotation
+             and len((block.text or "").strip()) >= 12]
+    for block in page.blocks:
+        if (block.id in grouped or block.folio or block.caption_for or block.align_page_numbers
+                or not (block.text or "").strip().isdecimal() or len(block.sources) != 1):
+            continue
+        box = block.sources[0].bbox
+        kinds = {p.kind for p in page.proposals
+                 if all(abs(x - y) <= .001 for x, y in zip(box, p.source.bbox))}
+        if kinds == {"aside_text"}:
+            omit.add(block.id)
+        elif (block.id in edge_numbers and kinds <= {"text", "page_number"}
+              and box[1] < page.height * layout.footer_region_start
+              and any(y0 <= (box[1] + box[3]) / 2 <= y1 and max(x0 - box[2], box[0] - x1) >= .03 * page.width
+                      for x0, y0, x1, y1 in prose)
+              and not any(p.kind in ("image", "chart", "table", "formula", "index")
+                          and p.source.bbox[0] <= box[0] and p.source.bbox[1] <= box[1]
+                          and p.source.bbox[2] >= box[2] and p.source.bbox[3] >= box[3]
+                          for p in page.proposals)):
+            omit.add(block.id)
+    if not omit:
+        return page
+    removed = [OmittedRegion(source=source, reason="redundant_margin_number")
+               for block in page.blocks if block.id in omit for source in block.sources]
+    return page.model_copy(update={"blocks": [block for block in page.blocks if block.id not in omit],
+                                   "note_order": [key for key in page.note_order if key not in omit],
+                                   "structure": None, "omissions": [*page.omissions, *removed]})
 
 
 def classify_margin_notes(page):
