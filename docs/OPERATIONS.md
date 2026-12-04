@@ -51,19 +51,21 @@ scripts/deploy_local.sh --hot-reload
 
 「下次转换 · 原生 PDF 阅读顺序」设置在下次从 PDF 提取原生文字、生成 BookIR 时应用。同行、同列、对齐、首行缩进的显示方式和正文样式直接应用于已有 BookIR 的预览和重新导出。
 
+「页脚对齐」默认让识别为页脚的整行靠右。「页脚页码位置」默认把同排页码放在页脚文字之后，也可选择原 PDF 顺序。「页脚区域起点」的默认值为原页高度的 85%，用于核对 OCR 标出的页脚和页码。页脚也可选择跟随通用对齐规则。
+
 默认值、字段说明和取值校验都定义在 [layout_settings.py](../bookforge/layout_settings.py)。界面保存的改动写入 `bookforge-data/jobs/layout-settings.json`。任务排队时保存当时的设置，重试沿用该任务的设置。设置值参与导出缓存计算。
 
 「系统配置」可调整 Basic 和 Advanced 的 OCR 批次大小、单批和整任务超时、PDF 与模型结果的单文件限额、预览文字修正上限及网关请求大小上限。默认 PDF 为 1 GiB，模型结果为 128 MiB，文字修正为 30,000 个字符，请求体为 1,153 MiB。网关流式转发，由工作台入口统一限制整个请求体，包括表单内容。上传由 API 暂存，处理目录保留原 PDF。保存后，上传和文字修正限额对后续请求生效。新作业和手动重试使用新批次与超时，已排队或运行中的作业使用当时的设置。系统配置保存到 `bookforge-data/jobs/system-settings.json`，默认值定义在 [system_settings.py](../workbench/system_settings.py)。
 
 项目首页支持按书名和状态组合筛选，结果按每页 10、20 或 50 个项目分页。勾选行或「全选本页」后可翻页继续选择。切换书名或状态筛选时清除选择。单个或批量删除已结束的项目需要确认。确认后项目从工作台移除，后台清理工作台内的 PDF 副本、修订和导出文件。
 
-新建项目可在「扫描版 OCR」下选择「Advanced（GPU）」或「Basic（CPU）」。本机 GPU 模式可用时默认 Advanced。已上传的项目可从「OCR 重新识别」选择模式。默认 Advanced 每 16 页保存一个检查点，Basic 每 48 页保存一个检查点。工作台显示已识别页数，重试复用模式、源文件和页码范围一致的完整批次。正文 OCR 区域带有原始页码与坐标。识别出的图片、曲线图、复杂表格和无法可靠转成文字的区域使用原图裁切。
+新建项目可在「扫描版 OCR」下选择「Advanced（GPU）」或「Basic（CPU）」。本机 GPU 模式可用时默认 Advanced。已上传的项目可从「OCR 重新识别」选择模式。Advanced 默认每批最多 16 页，多卡按所选页数均分批次，例如两张卡扫描第 11–30 页时各领 10 页。批次遇到未选页会断开。每批完成后保存检查点，Basic 默认每批 48 页。工作台显示已识别页数，重试复用模式、源文件和页码范围一致的完整批次。正文 OCR 区域带有原始页码与坐标。识别出的图片、曲线图、复杂表格和无法可靠转成文字的区域使用原图裁切。
 
 项目列表显示当前处理步骤和已保存页数。项目详情还显示已用时、每张 GPU 正在处理的页码及其已提取页数。每个批次独立保存，完成顺序可以不同。
 
 创建项目 API 的表单参数 `mode` 和重新识别 API 的 JSON 字段 `mode` 接受 `advanced` 或 `basic`。省略时选择本机可用的默认模式。明确选择 Advanced 时需要已配置的 GPU。工作台也支持上传 MinerU、Marker 或 PaddleOCR 的已有结果。
 
-新建项目时可填写「转换页码范围」，例如 `2-3,9`，按 PDF 物理页码选中第 2、3、9 页。留空转换全书。OCR、进度、预览和 EPUB 都以所选页为范围，完整源 PDF 随项目保留。重试和重新识别沿用创建时的范围，工作台仍显示原 PDF 页码。创建项目 API 的表单参数为 `page_range`。
+新建项目时可填写「转换页码范围」，例如 `2-3,9`，按 PDF 物理页码选中第 2、3、9 页。留空转换全书。OCR、进度、BookIR 页面记录、预览和 EPUB 都以所选页为范围，完整源 PDF 随项目保留。重试和重新识别沿用创建时的范围，工作台仍显示原 PDF 页码。创建项目 API 的表单参数为 `page_range`。
 
 原文对照编辑器一次显示一整页 PDF 及其对应的电子书页。并排显示时，两侧可见页面的上下边沿对齐，页面高度随较长的一侧自动展开。使用浏览器页面滚动，原 PDF 保持原始比例。输入 PDF 页码并按 Enter 可跳到该页。对照区右上方的「目录」可按章节跳到 EPUB 预览的对应位置。
 
@@ -84,6 +86,8 @@ scripts/deploy_local.sh --hot-reload
 Advanced 整书识别使用 llama.cpp。部署脚本从常规模型缓存中的 `MinerU2.5-Pro-2605-1.2B-GGUF` 子目录复制已验证的权重。也可以用 `BOOKFORGE_ADVANCED_MODEL_SEED` 指定包含权重和 `.mineru_complete` 的目录。查看 `/api/health` 的 `mineru_advanced_local` 确认模型可用。
 
 部署脚本自动检测已验收的 Tesla V100，跳过正在被其他服务用于计算的显卡。每个识别进程按 GPU UUID 和对应 DRM 节点绑定单卡。整本 Advanced 扫描由空闲进程领取尚待处理的批次，最后校验页码并按原顺序合并。只有一张可用卡时由它完成所有批次。需要在隔离测试中限定 GPU 0，可用 `BOOKFORGE_ADVANCED_GPU_INDEX=0 scripts/deploy_local.sh`。检测结果保存在 `bookforge-data/advanced-workers.compose.json`。
+
+GPU 工作进程的生成配置会显式挂载对应显卡节点、DRM 节点和共享的 NVIDIA 控制节点。排查 Advanced 启动失败时，先看作业目录中 `advanced-ocr-batches/` 下对应页码的日志，再在各工作容器中执行 `nvidia-smi -L` 确认该进程可访问绑定卡。
 
 复现工作容器恢复时，在隔离测试环境运行 `python3 scripts/check_release.py`。通过 API 看到该作业进入 `running` 后，使用下文带生成配置的 Compose 命令执行 `kill -s SIGKILL worker`，再执行 `up -d worker`。等待脚本完成后，记录报告里的作业 ID、修订和 AZW3 哈希。重启 Compose 后再次下载同一作业的 AZW3，并比较修订和哈希。批次互斥及页序可用 `.venv-workbench/bin/python -m unittest discover -s tests -p test_parallel_scan.py -v` 复验。
 

@@ -16,7 +16,7 @@ class SystemSettings(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
 
     advanced_batch_pages: int = _number(
-        16, "Advanced 每批页数", "新建 Advanced 作业采用的 OCR 批次大小。",
+        16, "Advanced 每批页数上限", "多张 GPU 按所选页数均分批次，每批最多处理此页数。",
         "OCR 与任务", "页", maximum=1000)
     basic_batch_pages: int = _number(
         48, "Basic 每批页数", "新建 Basic 作业采用的 OCR 批次大小。",

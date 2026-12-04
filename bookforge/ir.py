@@ -106,6 +106,8 @@ class PageStructure(BaseModel):
     row_overlap: Annotated[float, Field(ge=-1, le=1)] | None = None
     column_overlap: Annotated[float, Field(ge=-1, le=1)] | None = None
     column_continuation_gap: Annotated[float, Field(ge=0, le=1)] | None = None
+    footer_region_start: Annotated[float, Field(ge=0, le=1)] | None = None
+    page_references: list[BlockId] | None = None
     note_groups: list[list[BlockId]] = Field(default_factory=list)
 
 
@@ -134,6 +136,8 @@ class Page(BaseModel):
             if (any(not row or any(not lane for lane in row) for row in self.structure.rows)
                     or len(layout_ids) != len(self.blocks) or set(layout_ids) != {block.id for block in self.blocks}):
                 raise ValueError("Page layout must include every block exactly once")
+            if not set(self.structure.page_references or ()).issubset(layout_ids):
+                raise ValueError("Page references must belong to the page layout")
         return self
 
     @property
@@ -155,14 +159,31 @@ class Book(BaseModel):
     title: str
     language: str
     rights: str
+    source_page_count: PageNumber | None = None
     pages: Annotated[list[Page], Field(min_length=1)]
     outline: list[OutlineEntry] = Field(default_factory=list)
+
+    @property
+    def pdf_page_count(self) -> int:
+        return self.source_page_count if self.source_page_count is not None else len(self.pages)
+
+    def page_by_number(self, number: int) -> Page | None:
+        return next((page for page in self.pages if page.number == number and not page.outside_page_range), None)
+
+    def without_unselected_pages(self):
+        pages = [page for page in self.pages if not page.outside_page_range]
+        if len(pages) == len(self.pages):
+            return self
+        return Book.model_validate({**self.model_dump(exclude={"pages"}), "source_page_count": self.pdf_page_count,
+                                    "pages": pages})
 
     @model_validator(mode="after")
     def consistent_sources(self):
         page_map = {page.number: page for page in self.pages}
-        if list(page_map) != list(range(1, len(self.pages) + 1)) or len(page_map) != len(self.pages):
-            raise ValueError("Pages must be contiguous and ordered")
+        if list(page_map) != sorted(page_map) or len(page_map) != len(self.pages):
+            raise ValueError("Original PDF page numbers must be unique and ordered")
+        if self.pages[-1].number > self.pdf_page_count:
+            raise ValueError("Original page number exceeds the PDF page count")
         if all(page.excluded for page in self.pages):
             raise ValueError("A book must retain at least one page")
 

@@ -24,8 +24,8 @@ from .notes import classify_margin_notes, edit_note, margin_number_ids
 from .review import delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "21"
-EXPORTER_VERSION = "34"
+EXTRACTOR_VERSION = "25"
+EXPORTER_VERSION = "37"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
     "font-weight": r"normal|bold|[1-9]00",
@@ -88,6 +88,7 @@ def _report(book):
                for page in book.pages for block in page.blocks if block.asset and block.reason]
     counts = Counter(block.kind for page in book.pages for block in page.blocks)
     return {"revision": book.revision, "source_sha256": book.source_sha256, "pages": len(book.pages),
+            "source_page_count": book.pdf_page_count,
             "outline_items": len(book.outline), "export_blocks": dict(counts),
             "pages_with_reflowable_text": sum(not page.excluded and any(block.text is not None for block in page.blocks)
                                               for page in book.pages),
@@ -305,7 +306,13 @@ def _apply_page_source(book, page, source, layout):
         if before_style != after_style:
             block.style = _inline_style(after_style)
         if block.text is not None:
-            if block.bold_terms and len(changed):
+            if before.get("class") == "toc-lines":
+                before_markup = [(node.tag, node.attrib) for node in list(before.iter())[1:]]
+                changed_markup = [(node.tag, node.attrib) for node in list(changed.iter())[1:]]
+                if changed_markup and changed_markup != before_markup:
+                    raise ValueError("请保留目录条目的 XHTML 结构，或直接输入纯文本")
+                value = "".join(changed.itertext())
+            elif block.bold_terms and len(changed):
                 parts = [changed.text or ""]
                 terms = []
                 for word in changed:
@@ -375,10 +382,9 @@ def revise(workspace, parent, page_number, *, order=None, use_source_image=False
                     page_number, order, use_source_image, manual, *edit)
     with _lock(workspace):
         book, parent_assets = read_revision(workspace, parent)
-        if not 1 <= page_number <= len(book.pages):
-            raise ValueError("Review page is outside the document")
-        page = book.pages[page_number - 1]
-        if page.outside_page_range:
+        book = book.without_unselected_pages()
+        page = book.page_by_number(page_number)
+        if page is None:
             raise ValueError("该页不在项目的转换范围内")
         try:
             return read_revision(workspace, revision)[0]
@@ -567,7 +573,8 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
             return read_revision(workspace, revision)[0]
         except (OSError, ValueError):
             pass
-        book, parent_assets = read_revision(workspace, parent)
+        prior, parent_assets = read_revision(workspace, parent)
+        book = prior.without_unselected_pages()
         if confirmed.keys() - {page.number for page in book.pages}:
             raise ValueError("全书修订页码超出范围")
         with TemporaryDirectory(dir=workspace) as tmp:
@@ -595,7 +602,8 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
                 book.outline = entries
             else:
                 outline_changed = False
-            if not changes and not outline_changed and all(page_structure(page, layout) is page.structure for page in book.pages):
+            if (book is prior and not changes and not outline_changed
+                    and all(page_structure(page, layout) is page.structure for page in book.pages)):
                 return book
             book.parent_revision, book.revision = parent, revision
             book = Book.model_validate(book.model_dump())
@@ -616,7 +624,8 @@ def undo_change(workspace, parent, page_number, change, *, layout=LAYOUT):
     revision = _key("undo-change", EXTRACTOR_VERSION, layout.grouping_values(), parent, page_number, change)
     with _lock(workspace):
         book, parent_assets = read_revision(workspace, parent)
-        if not 1 <= page_number <= len(book.pages):
+        book = book.without_unselected_pages()
+        if book.page_by_number(page_number) is None:
             raise ValueError("修正页超出原书范围")
         try:
             return read_revision(workspace, revision)[0]
@@ -624,7 +633,7 @@ def undo_change(workspace, parent, page_number, change, *, layout=LAYOUT):
             pass
         chain = review_chain(workspace, parent)
         page, historical_assets = replay_page(workspace, chain, page_number, change)
-        book.pages[page_number - 1] = page
+        book.pages = [page if current.number == page_number else current for current in book.pages]
         by_id = {block.id: block for block in page.blocks}
         page_anchor = f"page-{page_number}"
         record = next(record for record in chain if record["id"] == change)

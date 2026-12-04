@@ -2,6 +2,7 @@
 
 import re
 from itertools import pairwise
+from math import isclose
 
 import pymupdf as pdf
 
@@ -11,6 +12,7 @@ from .notes import group_notes
 
 
 SURVEY_CREDIT = re.compile(r"^资料[来采]源\s*[:：]\s*IGM\s*Economic\s*Experts\s*Panel\b", re.I)
+PAGE_REFERENCE = re.compile(r"(?m)^(.+?)([^\S\n]+)([0-9]{1,4})([^\S\n]*)(\n|$)")
 
 
 def bounds(block):
@@ -117,6 +119,53 @@ def row_alignments(rows, boxes, text_blocks, layout=LAYOUT):
     return alignments
 
 
+def _footer_roles(page, layout):
+    start = page.height * layout.footer_region_start
+    proposals = [proposal for proposal in page.proposals if proposal.kind in ("footer", "page_number")
+                 and proposal.source.bbox[1] >= start]
+    footers = set()
+    page_numbers = set()
+    adjacent_numbers = set()
+    for block in page.blocks:
+        if not block.text or block.annotation or block.caption_for:
+            continue
+        if block.folio:
+            footers.add(block.id)
+            if block.folio == "number":
+                page_numbers.add(block.id)
+            continue
+        box = bounds(block)
+        if box[1] < start:
+            continue
+        # OCR bounds and PDF crop bounds may differ slightly after float conversion.
+        kinds = {
+            proposal.kind for proposal in proposals
+            if all(isclose(value, source, rel_tol=0, abs_tol=.001)
+                   for value, source in zip(box, proposal.source.bbox, strict=True))
+        }
+        if kinds:
+            footers.add(block.id)
+            if kinds == {"page_number"}:
+                page_numbers.add(block.id)
+        elif block.text.strip().isdecimal():
+            adjacent_numbers.add(block.id)
+    return footers, page_numbers | adjacent_numbers
+
+
+def footer_row_numbers(page, rows, layout=LAYOUT):
+    """Map complete footer rows to their printed page-number blocks."""
+    if layout.footer_alignment == "geometry" and layout.footer_number_position == "source":
+        return {}
+    footers, numbers = _footer_roles(page, layout)
+    candidates = footers | numbers
+    found = {}
+    for index, row in enumerate(rows):
+        identifiers = {key for lane in row for key in lane}
+        if identifiers & footers and identifiers <= candidates:
+            found[index] = identifiers & numbers
+    return found
+
+
 def _overlapping_runs(blocks, boxes, axis, threshold):
     """Split where the overlap falls at or below the configured threshold."""
     run = []
@@ -149,16 +198,10 @@ def _shared_lanes(previous, current, boxes, column_overlap):
     return lanes
 
 
-def page_structure(page, layout=LAYOUT):
-    """Resolve every page item with the same two-axis geometry."""
-    thresholds = layout.grouping_values()
-    if (page.structure is not None and page.structure.rows is not None
-            and all(getattr(page.structure, name) == value for name, value in thresholds.items())):
-        return page.structure
-    boxes = {block.id: relative_box(block, page) for block in page.blocks}
+def _flow_rows(ids, boxes, layout):
     rows = []
     previous_bottom = 0
-    for band in _overlapping_runs(boxes, boxes, 1, layout.row_overlap):
+    for band in _overlapping_runs(ids, boxes, 1, layout.row_overlap):
         lanes = [sorted(lane, key=lambda key: (boxes[key][1], boxes[key][0]))
                  for lane in _overlapping_runs(band, boxes, 0, layout.column_overlap)]
         if rows and min(boxes[key][1] for key in band) - previous_bottom <= layout.column_continuation_gap:
@@ -170,5 +213,69 @@ def page_structure(page, layout=LAYOUT):
         else:
             rows.append(lanes)
         previous_bottom = max(boxes[key][3] for key in band)
-    return PageStructure(rows=rows, **thresholds,
+    return rows
+
+
+def _reference_columns(page, boxes, layout):
+    """Find a sustained gutter with sequential page references on both sides."""
+    footers, _ = _footer_roles(page, layout)
+    blocks = {block.id: block for block in page.blocks if block.id not in footers}
+    numbers = {
+        key: [int(match[3]) for match in PAGE_REFERENCE.finditer(block.text)]
+        for key, block in blocks.items()
+        if block.kind == "text" and block.text and not block.annotation and not block.caption_for
+    }
+    anchors = [key for key, references in numbers.items() if references]
+    if len(anchors) < 6 or len(anchors) * 2 < len(blocks):
+        return None
+    columns = list(_overlapping_runs(anchors, boxes, 0, layout.column_overlap))
+    if len(columns) != 2:
+        return None
+    sequences = [[number for key in sorted(column, key=lambda key: boxes[key][1]) for number in numbers[key]]
+                 for column in columns]
+    if (any(len(sequence) < 6 or sum(a > b for a, b in pairwise(sequence)) > len(sequence) // 10
+            for sequence in sequences) or sequences[0][-1] > sequences[1][0]):
+        return None
+    left_edge = max(boxes[key][2] for key in columns[0])
+    right_edge = min(boxes[key][0] for key in columns[1])
+    if left_edge >= right_edge:
+        return None
+    gutter = (left_edge + right_edge) / 2
+    columns_top = []
+    for side, column in enumerate(columns):
+        top = min(boxes[key][1] for key in column)
+        preceding = [
+            key for key, block in blocks.items() if block.kind == "heading"
+            and (boxes[key][0] >= gutter if side else boxes[key][2] <= gutter)
+            and 0 <= top - boxes[key][3] <= layout.column_continuation_gap
+        ]
+        columns_top.append(max((boxes[key][1] for key in preceding), default=top))
+    top = min(columns_top)
+    before, lanes, after = [], [[], []], []
+    for key in sorted(boxes, key=lambda key: (boxes[key][1], boxes[key][0])):
+        x0, y0, x1, y1 = boxes[key]
+        if key in footers:
+            after.append(key)
+        elif y1 <= top:
+            before.append(key)
+        elif x1 <= gutter:
+            lanes[0].append(key)
+        elif x0 >= gutter:
+            lanes[1].append(key)
+        else:
+            return None
+    return _flow_rows(before, boxes, layout) + [lanes] + _flow_rows(after, boxes, layout), anchors
+
+
+def page_structure(page, layout=LAYOUT):
+    """Resolve source coordinates into flow rows and persistent columns."""
+    thresholds = layout.grouping_values()
+    if (page.structure is not None and page.structure.rows is not None
+            and page.structure.page_references is not None
+            and all(getattr(page.structure, name) == value for name, value in thresholds.items())):
+        return page.structure
+    boxes = {block.id: relative_box(block, page) for block in page.blocks}
+    numbered = _reference_columns(page, boxes, layout)
+    rows, references = numbered if numbered is not None else (_flow_rows(boxes, boxes, layout), [])
+    return PageStructure(rows=rows, page_references=references, **thresholds,
                          note_groups=[[block.id for block in group] for group in group_notes(page)])

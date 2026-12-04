@@ -20,6 +20,6 @@ BookIR 是解析引擎和 EPUB 导出之间的版本化中间层。所有事实�
 
 人工删除整行后，若整块内容被移除，`omissions` 以 `review_line_removed` 保留来源坐标。若该块是目录目标，目录暂时指向原 PDF 对应的页锚点，撤销时恢复块锚点。最后一个内容块经人工删行后可保留空白页。
 
-生成修订时集中计算原书版式。页的 `structure.rows` 依次保存按原页比例划分的横向行、从左到右的各列以及各列中的块 ID。每个块恰好出现一次。历史的栏位、注释、印刷页码和图注标记仍可读取。预览和 EPUB 按设置的优先级应用两端对齐、宽行靠左和左右留白判断，再由流式 CSS 分配列宽和间距。`note_groups` 用于定位和编辑注释。`structure.row_overlap`、`structure.column_overlap` 和 `structure.column_continuation_gap` 记录生成 `rows` 时使用的阈值。历史修订缺少行或阈值，以及当前阈值与保存值不同时，都会按当前配置重新计算该页分组。`first_line_indent` 保留从原图推断的缩进，渲染时可使用这一数值、关闭自动缩进或应用固定值。
+生成修订时集中计算原书版式。页的 `structure.rows` 依次保存按原页比例划分的横向行、从左到右的各列以及各列中的块 ID。每个块恰好出现一次。`structure.page_references` 保存双栏目录中含引用页码的块 ID。两列条目由同一排保存，预览和 EPUB 在对应列内右对齐这些页码。历史的栏位、注释、印刷页码和图注标记仍可读取。普通行按设置的优先级应用两端对齐、宽行靠左和左右留白判断，再由流式 CSS 分配列宽和间距。`note_groups` 用于定位和编辑注释。`structure.row_overlap`、`structure.column_overlap`、`structure.column_continuation_gap` 和 `structure.footer_region_start` 记录生成 `rows` 时使用的阈值。历史修订缺少行、页码引用字段或阈值，以及当前阈值与保存值不同时，都会按当前配置重新计算该页分组。`first_line_indent` 保留从原图推断的缩进，渲染时可使用这一数值、关闭自动缩进或应用固定值。
 
-指定转换范围时，BookIR 保留 PDF 的连续物理页码。未选中的页标记为 `excluded`，以 `outside_page_range` 记录整页来源坐标，转换内容和识别候选为空。工作台和电子书使用所选页的原 PDF 页码。
+指定转换范围时，`pages` 只存所选页面，`source_page_count` 记录原 PDF 总页数。`pages[].number`、来源坐标、目录和 EPUB 页锚点沿用原 PDF 物理页码，允许页号跳号。例如只转换第 1、3、5 页时，`pages` 的页号依次为 `1, 3, 5`。已转换后经复核排除的页仍保留记录，供恢复和撤销使用。带 `outside_page_range` 空记录的历史修订仍可读取，后续写入的新修订只保留所选页面。

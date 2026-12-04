@@ -3,6 +3,7 @@
 from collections import defaultdict
 from statistics import median
 from hashlib import file_digest, sha256
+from itertools import accumulate
 from pathlib import Path
 import re
 
@@ -11,7 +12,7 @@ import pymupdf as pdf
 from . import layout_settings as settings
 from .adapters import import_proposals
 from .geometry import SOURCE_CROP_PADDING, article_icon_matches, article_label
-from .ir import Asset, Block, Book, OmittedRegion, OutlineEntry, Page, SourceRef
+from .ir import Asset, Block, Book, OutlineEntry, Page, SourceRef
 from .list_markers import format_list_markers
 
 VISIBLE_TEXT = pdf.TEXTFLAGS_DICT & ~(pdf.TEXT_PRESERVE_IMAGES | pdf.TEXT_CID_FOR_UNKNOWN_UNICODE)
@@ -20,6 +21,9 @@ UNRELIABLE = re.compile(r"[\ufffd\ue000-\uf8ff]|\(cid:\d+\)")
 OCR_TEXT = {"text", "doc_title", "paragraph_title", "header", "footer", "page_number", "captions",
             "footnotes", "footnote", "list", "reference", "quote", "aside_text", "page_footnote", "ref_text", "index"}
 OCR_GRAPHICS = {"chart": "image", "image": "image", "table": "table", "formula": "formula"}
+DIAGRAM_INK = bytes(int(level < 180) for level in range(256))
+DIAGRAM_PAPER = bytes(int(level >= 218) for level in range(256))
+DIAGRAM_INK_RUN = re.compile(rb"\x01+")
 OCR_MARKUP = re.compile(r"(?<!\\)\$[^$\n]+\$|\\[([]|</?[a-zA-Z][^>]*>")
 OCR_MATH_OPERAND = r"[A-Z]{1,4}|[a-z]|[0-9]+(?:\.[0-9]+)?"
 OCR_SIMPLE_MATH = re.compile(
@@ -270,6 +274,83 @@ def uniform_region(page, rect):
     return all(max(channel) - min(channel) <= 8 for channel in (pixels[offset::3] for offset in range(3)))
 
 
+def _linked_text_region(page, rect, *, right_text_edge=None):
+    """Check the source for repeated connectors across a wide text region."""
+    if rect.width < .55 * page.rect.width or rect.height < .025 * page.rect.height:
+        return False
+    dpi = 144
+    raster = page.get_pixmap(clip=rect, dpi=dpi, colorspace=pdf.csGRAY, alpha=False)
+    width, height = raster.width, raster.height
+    pixels = raster.samples
+    if not pixels or pixels.translate(DIAGRAM_PAPER).count(1) < .6 * width * height:
+        return False
+    rows = [pixels[y:y + width].translate(DIAGRAM_INK) for y in range(0, len(pixels), raster.stride)]
+    min_row_gap = max(6, round(.006 * page.rect.height * dpi / 72))
+    context = max(8, min(34, round(.24 * height)))
+    left_zone, right_zone = round(.34 * width), round(.65 * width)
+    min_text_ink = max(24, round(.047 * width))
+    # Split text boxes already establish the two sides. A connector may be as
+    # short as the gap before an explanation, or be included in its OCR box.
+    min_length = (.036 if right_text_edge is not None else .075) * width
+    right_edge = None if right_text_edge is None else right_text_edge * dpi / 72 - raster.x
+    connectors = []
+    for y, row in enumerate(rows):
+        for match in DIAGRAM_INK_RUN.finditer(row):
+            left, right = match.span()
+            if (not .12 * width <= left <= .62 * width or not .42 * width <= right <= .72 * width
+                    or not min_length <= right - left <= .44 * width):
+                continue
+            if right_edge is None:
+                nearby = rows[max(0, y - context):y + context + 1]
+                if (sum(line[:left_zone].count(1) for line in nearby) < min_text_ink
+                        or sum(line[right_zone:].count(1) for line in nearby) < min_text_ink):
+                    continue
+            elif left > right_edge + .02 * width or right < right_edge - .08 * width:
+                continue
+            # Distinct strokes share a horizontal corridor and end near the same text column.
+            if any(y - previous_y >= min_row_gap and abs(right - previous_right) <= .10 * width
+                   and min(right, previous_right) - max(left, previous_left) >= .035 * width
+                   for previous_y, previous_left, previous_right in connectors):
+                return True
+            connectors.append((y, left, right))
+    return False
+
+
+def _split_linked_regions(page, regions):
+    """Find diagram groups split into OCR text and connector boxes between headings."""
+    headings = [i for i, (_, proposal) in enumerate(regions)
+                if proposal.kind in {"doc_title", "paragraph_title"}]
+    for heading, stop in zip(headings, headings[1:] + [len(regions)]):
+        start = heading + 1
+        group = regions[start:stop]
+        if not group or any(rect.is_empty or proposal.kind not in {"text", "image"} for rect, proposal in group):
+            continue
+        texts = sorted((rect for rect, proposal in group if proposal.kind == "text"), key=lambda rect: rect.x0)
+        if len(texts) < 3:
+            continue
+        # Partition at the widest clear horizontal gutter between the text boxes.
+        split, left_end = max(enumerate(accumulate((rect.x1 for rect in texts[:-1]), max), 1),
+                              key=lambda candidate: texts[candidate[0]].x0 - candidate[1])
+        left, right = texts[:split], texts[split:]
+        right_start = right[0].x0
+        if right_start - left_end < .03 * page.rect.width:
+            continue
+        overlap = min(max(rect.y1 for rect in left), max(rect.y1 for rect in right)) - max(
+            min(rect.y0 for rect in left), min(rect.y0 for rect in right)
+        )
+        if overlap <= 0 or any(proposal.kind == "image" and (rect.x0 < left_end or rect.x1 > right_start)
+                               for rect, proposal in group):
+            continue
+        bounds = pdf.Rect()
+        for rect, _ in group:
+            bounds |= rect
+        if (bounds.y0 < regions[heading][0].y1 or (stop < len(regions) and bounds.y1 > regions[stop][0].y0)
+                or bounds.height > .16 * page.rect.height):
+            continue
+        if _linked_text_region(page, bounds, right_text_edge=right_start):
+            yield start, stop, bounds
+
+
 def _scan_blocks(page, assets, proposals, omissions):
     if page.rotation or page.first_annot or page.first_widget:
         return _fallback(page, assets, "page_has_rotation_annotations_or_widgets")
@@ -283,11 +364,30 @@ def _scan_blocks(page, assets, proposals, omissions):
                if proposal.kind not in ("chart", "table", "captions")
                or not any(frame.contains(rect) for frame in figure_frames)]
     graphics = [rect for rect, proposal in regions if proposal.kind in OCR_GRAPHICS]
+    linked_diagrams = {
+        index: rect for index, (rect, proposal) in enumerate(regions)
+        if proposal.kind in {"list", "index"} and not rect.is_empty
+        and not any((graphic & rect).get_area() >= .85 * rect.get_area() for graphic in graphics)
+        and _linked_text_region(page, rect)
+    }
+    diagram_members = set()
+    for start, stop, bounds in _split_linked_regions(page, regions):
+        linked_diagrams[start] = bounds
+        diagram_members.update(range(start + 1, stop))
     blocks = []
     raster = None
     flat = []
     for index, (rect, proposal) in enumerate(regions):
-        if rect.is_empty:
+        if rect.is_empty or index in diagram_members:
+            continue
+        if index in linked_diagrams:
+            asset = _image(page, _padded(linked_diagrams[index], page), assets, dpi=216)
+            blocks.append({"kind": "image", "sources": [asset.source], "asset": asset,
+                           "reason": "ocr_connected_diagram_source_region"})
+            continue
+        if proposal.kind in OCR_TEXT and any(
+            (diagram & rect).get_area() >= .85 * rect.get_area() for diagram in linked_diagrams.values()
+        ):
             continue
         if proposal.text.strip().casefold() == "news" and index + 1 < len(regions):
             label_box, label = regions[index + 1]
@@ -438,14 +538,8 @@ def build_book(path, assets, *, revision, source_hash, title, default_title, lan
             headings[number].add(" ".join(label.split()).casefold())
 
         pages = []
-        for page in document:
-            number = page.number + 1
-            if number not in selected:
-                pages.append(Page(number=number, width=page.rect.width, height=page.rect.height,
-                                  rotation=page.rotation, blocks=[], excluded=True, omissions=[OmittedRegion(
-                                      source=SourceRef(page=number, bbox=tuple(page.rect)),
-                                      reason="outside_page_range")]))
-                continue
+        for number in sorted(selected):
+            page = document[number - 1]
             omissions = []
             if page.rotation:
                 # Imported model pages use an engine-specific rotated coordinate frame.
@@ -466,12 +560,13 @@ def build_book(path, assets, *, revision, source_hash, title, default_title, lan
                               rotation=page.rotation, blocks=blocks, proposals=proposals[number], omissions=omissions))
 
         outline = []
+        page_map = {page.number: page for page in pages}
         for level, label, number in toc:
-            blocks = pages[number - 1].blocks
+            blocks = page_map[number].blocks
             match = next((block for block in blocks if block.text and
                           " ".join(block.text.split()).casefold() == " ".join(label.split()).casefold()), blocks[0])
             outline.append(OutlineEntry(level=level, title=label, source=match.sources[0], target=match.id))
         metadata = document.metadata or {}
-        return Book(revision=revision, source_sha256=source_hash, pages=pages, outline=outline,
+        return Book(revision=revision, source_sha256=source_hash, source_page_count=count, pages=pages, outline=outline,
                     title=_clean(title or metadata.get("title") or default_title) or "Untitled",
                     language=language, rights=_clean(rights))

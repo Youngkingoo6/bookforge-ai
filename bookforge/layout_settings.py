@@ -53,6 +53,15 @@ class LayoutSettings(BaseModel):
     center_margin_difference: float = _rule(
         .05, "居中留白差", "左右留白之差在此比例内时居中，否则靠向留白较小的一侧，占原页宽度。",
         "行列与对齐", "%", maximum=1)
+    footer_alignment: Literal["right", "geometry"] = _choice(
+        "right", "页脚对齐", "识别为页脚的整行向右对齐，与页脚同排的页码一起移动。",
+        "行列与对齐", {"right": "右对齐", "geometry": "按通用对齐规则"})
+    footer_number_position: Literal["last", "source"] = _choice(
+        "last", "页脚页码位置", "选择将同排的印刷页码放到页脚文字之后，或沿用原 PDF 的顺序。",
+        "行列与对齐", {"last": "页脚文字之后", "source": "原 PDF 顺序"})
+    footer_region_start: float = _rule(
+        .85, "页脚区域起点", "从原页顶部量起，用于核对 OCR 标出的页脚和印刷页码。",
+        "行列与对齐", "%", maximum=1)
 
     shared_left_tolerance: float = _rule(
         .005, "共享左边界误差", "连续文字行的最左与最右起始位置之差，占原页宽度。",
@@ -116,7 +125,7 @@ class LayoutSettings(BaseModel):
         "下次转换 · 原生 PDF 阅读顺序", "%", maximum=1)
 
     def grouping_values(self):
-        return self.model_dump(include={"row_overlap", "column_overlap", "column_continuation_gap"})
+        return self.model_dump(include={"row_overlap", "column_overlap", "column_continuation_gap", "footer_region_start"})
 
     def native_order_values(self):
         return self.model_dump(include={"native_row_overlap", "native_column_gutter", "native_paragraph_line_offset"})

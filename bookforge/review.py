@@ -150,7 +150,10 @@ def replay_page(workspace, chain, page, skip):
     def snapshot(revision):
         directory = workspace / "revisions" / revision
         book = json.loads((directory / "bookir.json").read_text(encoding="utf-8"))
-        value = Page.model_validate(book["pages"][page - 1])
+        stored = next((item for item in book["pages"] if item["number"] == page), None)
+        if stored is None:
+            raise ValueError("修正记录中的原 PDF 页不存在")
+        value = Page.model_validate(stored)
         for block in value.blocks:
             if block.asset:
                 name = block.asset.filename

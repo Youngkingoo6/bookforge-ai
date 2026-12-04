@@ -20,6 +20,31 @@ else:
 
 @unittest.skipIf(worker is None, "Workbench dependencies required")
 class ParallelScanTests(unittest.TestCase):
+    def test_gpu_batches_share_evenly_and_respect_page_gaps(self):
+        def batches(count, selection=None):
+            return worker.scan_ranges("advanced", count, selection, workers=2)
+
+        self.assertEqual(batches(30, [[11, 30]]), [(11, 20), (21, 30)])
+        self.assertEqual(batches(1), [(1, 1)])
+        self.assertEqual(batches(3), [(1, 2), (3, 3)])
+        self.assertEqual(batches(33), [(1, 9), (10, 17), (18, 25), (26, 33)])
+        self.assertEqual(batches(30, [[2, 3], [11, 28]]), [(2, 3), (11, 18), (19, 28)])
+        self.assertEqual(worker.scan_ranges("advanced", 20), [(1, 16), (17, 20)])
+        self.assertEqual(worker.scan_ranges("basic", 20, workers=2), [(1, 20)])
+
+    def test_scheduling_preserves_batch_boundaries_for_retry_and_legacy_projects(self):
+        with TemporaryDirectory() as temporary, patch.dict(worker.os.environ, BOOKFORGE_SCAN_WORKERS="2"):
+            job = SimpleNamespace(payload=None, directory=Path(temporary), parser="ocr")
+            worker.schedule(job, "prepare", {"scan_mode": "advanced"})
+            self.assertEqual(job.payload["scan_workers"], 2)
+            with patch.dict(worker.os.environ, BOOKFORGE_SCAN_WORKERS="1"):
+                worker.schedule(job, "prepare", job.payload)
+            self.assertEqual(job.payload["scan_workers"], 2)
+            del job.payload["scan_workers"]
+            (job.directory / "advanced-ocr-batches").mkdir()
+            worker.schedule(job, "prepare", job.payload)
+            self.assertEqual(job.payload["scan_workers"], 1)
+
     def test_scheduled_job_keeps_its_scan_parameters_after_settings_change(self):
         initial = worker.SystemSettings(basic_batch_pages=3, advanced_batch_pages=2, ocr_batch_timeout_seconds=7,
                                         job_timeout_seconds=40, advanced_job_timeout_seconds=80)
@@ -67,7 +92,8 @@ class ParallelScanTests(unittest.TestCase):
                 for _ in range(32):
                     document.new_page()
                 document.save(directory / "input.pdf")
-            arguments = {"mode": "advanced", "ocr": True, "source_sha256": "0" * 64}
+            arguments = {"mode": "advanced", "ocr": True, "source_sha256": "0" * 64,
+                         "page_ranges": [[11, 30]], "workers": 2}
             plan = worker._scan_plan(directory, **arguments)
             overlap = Barrier(2, timeout=5)
             calls = []
@@ -77,9 +103,9 @@ class ParallelScanTests(unittest.TestCase):
                 with calls_lock:
                     calls.append(span)
                 overlap.wait()
-                if span == "1-16":
+                if span == "11-20":
                     deadline = monotonic() + 5
-                    while not (plan[0] / "17-32.json").is_file():
+                    while not (plan[0] / "21-30.json").is_file():
                         self.assertLess(monotonic(), deadline)
                         sleep(.01)
                 first, last = map(int, span.split("-"))
@@ -94,8 +120,8 @@ class ParallelScanTests(unittest.TestCase):
                 for task in tasks:
                     task.result(timeout=10)
                 merged = worker._scan_sidecar(directory, **arguments)
-            self.assertCountEqual(calls, ["1-16", "17-32"])
-            self.assertEqual([page["page_idx"] for page in json.loads(merged.read_text())["pages"]], list(range(32)))
+            self.assertCountEqual(calls, ["11-20", "21-30"])
+            self.assertEqual([page["page_idx"] for page in json.loads(merged.read_text())["pages"]], list(range(10, 30)))
             self.assertEqual(list(plan[0].glob("*.active.json")), [])
 
     def test_failed_gpu_releases_its_batch(self):

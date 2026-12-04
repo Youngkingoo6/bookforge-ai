@@ -44,7 +44,11 @@ def clean_inherited_connections(**kwargs):
 
 def schedule(job, action, payload):
     payload = {**{key: value for key, value in (job.payload or {}).items()
-                  if key in ("scan_mode", "page_ranges")}, **payload}
+                  if key in ("scan_mode", "page_ranges", "scan_workers")}, **payload}
+    if action == "prepare" and payload.get("scan_mode") == "advanced" and "scan_workers" not in payload:
+        # Older projects may already have checkpoints under the original fixed-size plan.
+        legacy = job.payload and scan_checkpoints(job.directory, mode="advanced", ocr=job.parser == "ocr").is_dir()
+        payload["scan_workers"] = 1 if legacy else int(os.getenv("BOOKFORGE_SCAN_WORKERS", "1"))
     if "layout" not in payload:
         payload["layout"] = read_layout_settings().model_dump()
     if "system" not in payload:
@@ -83,10 +87,32 @@ def scan_checkpoints(directory, *, mode, ocr):
     return directory / f"{mode}-{'ocr' if ocr else 'mineru'}-batches"
 
 
-def scan_ranges(mode, count, page_ranges=None, *, settings=SYSTEM):
+def scan_ranges(mode, count, page_ranges=None, *, settings=SYSTEM, workers=1):
     size = scan_batch_size(mode, settings)
-    return [(first, min(end, first + size - 1)) for start, end in (page_ranges or [(1, count)])
-            for first in range(start, end + 1, size)]
+    selected = page_ranges or [(1, count)]
+    if mode != "advanced" or workers <= 1 or count == 0:
+        return [(first, min(end, first + size - 1)) for start, end in selected
+                for first in range(start, end + 1, size)]
+
+    total = sum(end - start + 1 for start, end in selected)
+    wave_capacity = size * workers
+    waves = (total + wave_capacity - 1) // wave_capacity
+    batches = min(total, waves * workers)
+    base, extra = divmod(total, batches)
+    # Distribute pages evenly, splitting a batch at any gap in the selected PDF pages.
+    spans = []
+    batch = 0
+    remaining = base + (batch < extra)
+    for start, end in selected:
+        while start <= end:
+            length = min(remaining, end - start + 1)
+            spans.append((start, start + length - 1))
+            start += length
+            remaining -= length
+            if remaining == 0:
+                batch += 1
+                remaining = base + (batch < extra)
+    return spans
 
 
 def dispatch():
@@ -143,11 +169,11 @@ def _run_mineru(directory, staging, pages, *, tier, ocr=False, log_name="mineru.
             raise ValueError(f"OCR 第 {pages} 页批次超过 {timeout} 秒。") from error
 
 
-def _scan_plan(directory, mode, ocr, source_sha256, page_ranges=None, *, settings=SYSTEM):
+def _scan_plan(directory, mode, ocr, source_sha256, page_ranges=None, *, settings=SYSTEM, workers=1):
     checkpoints = scan_checkpoints(directory, mode=mode, ocr=ocr)
     checkpoints.mkdir(exist_ok=True)
     with pdf.open(directory / "input.pdf") as document:
-        ranges = scan_ranges(mode, document.page_count, page_ranges, settings=settings)
+        ranges = scan_ranges(mode, document.page_count, page_ranges, settings=settings, workers=workers)
     provenance = {"tier": mode, "device": "gpu" if mode == "advanced" else "cpu",
                   "ocr": ocr, "source_sha256": source_sha256}
     return checkpoints, ranges, provenance
@@ -228,12 +254,14 @@ def help_scan(identifier, operation):
             return
         settings = job_system_settings(job)
         plan = _scan_plan(directory, "advanced", job.parser == "ocr", job.source_sha256, job.page_ranges,
-                          settings=settings)
+                          settings=settings, workers=job.payload.get("scan_workers", 1))
         _fill_scan(*plan, operation, settings=settings, should_continue=current_scan)
 
 
-def _scan_sidecar(directory, *, mode, ocr, source_sha256, operation=None, page_ranges=None, settings=SYSTEM):
-    checkpoints, ranges, provenance = _scan_plan(directory, mode, ocr, source_sha256, page_ranges, settings=settings)
+def _scan_sidecar(directory, *, mode, ocr, source_sha256, operation=None, page_ranges=None, settings=SYSTEM,
+                  workers=1):
+    checkpoints, ranges, provenance = _scan_plan(directory, mode, ocr, source_sha256, page_ranges, settings=settings,
+                                                workers=workers)
     target = directory / f"{checkpoints.name.removesuffix('-batches')}.json"
     if mode == "advanced" and operation:
         helpers = int(os.getenv("BOOKFORGE_SCAN_HELPERS", "0"))
@@ -272,7 +300,8 @@ def _perform(job):
         if automatic_scan(job):
             adapters = [("mineru", _scan_sidecar(directory, mode=scan_mode(job), ocr=job.parser == "ocr",
                                                 source_sha256=job.source_sha256, operation=job.operation,
-                                                page_ranges=job.page_ranges, settings=job_system_settings(job)))]
+                                                page_ranges=job.page_ranges, settings=job_system_settings(job),
+                                                workers=job.payload.get("scan_workers", 1)))]
         elif job.has_sidecar and job.parser in ENGINES:
             extension = job.payload["sidecar_extension"]
             adapters = [(job.parser, directory / f"parser{extension}")]
@@ -281,7 +310,7 @@ def _perform(job):
         book = prepare(directory / "input.pdf", directory, rights=job.rights, language=job.language,
                        title=job.title, adapters=adapters, prefer_ocr=job.parser == "ocr", preserve_table_images=True,
                        page_ranges=job.page_ranges, layout=layout)
-        return {"revision": book.revision, "pages": len(book.pages), "export_key": None, "status": "review"}
+        return {"revision": book.revision, "pages": book.pdf_page_count, "export_key": None, "status": "review"}
     if job.action == "review":
         book = revise(directory, job.payload["revision"], job.payload["page"],
                       order=job.payload.get("order"), use_source_image=job.payload.get("use_source_image", False),

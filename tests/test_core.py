@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 import pymupdf as pdf
 
-from bookforge.convert import export, prepare, read_revision, refine_book, revise, undo_change
+from bookforge.convert import _apply_page_source, export, prepare, read_revision, refine_book, revise, undo_change
 from bookforge.epub import epub_style, page_xhtml
 from bookforge.review import active_page_changes, describe_change, latest_manual_changes, review_chain
 from bookforge.extract import _scan_blocks, digest_file, scan_text
@@ -48,11 +48,11 @@ class CoreAcceptance(unittest.TestCase):
             fixture(source)
             book = prepare(source, work, rights="Original test fixture", page_ranges=[[2, 2]])
             self.assertEqual(digest_file(work / "source.pdf"), digest_file(source))
-            self.assertTrue(book.pages[0].outside_page_range)
-            self.assertTrue(book.pages[0].excluded)
-            self.assertFalse(book.pages[0].blocks)
+            self.assertEqual(book.pdf_page_count, 2)
+            self.assertEqual([page.number for page in book.pages], [2])
+            self.assertIsNone(book.page_by_number(1))
             self.assertEqual([item.source.page for item in book.outline], [2])
-            self.assertTrue(all(block.sources[0].page == 2 for block in book.pages[1].blocks))
+            self.assertTrue(all(block.sources[0].page == 2 for block in book.pages[0].blocks))
             with self.assertRaisesRegex(ValueError, "不在项目的转换范围"):
                 revise(work, book.revision, 1, use_source_image=True)
             result = export(work, book.revision, JAR)
@@ -60,6 +60,46 @@ class CoreAcceptance(unittest.TestCase):
                 self.assertNotIn("EPUB/p1.xhtml", archive.namelist())
                 self.assertIn("EPUB/p2.xhtml", archive.namelist())
                 self.assertIn(b'p2.xhtml#page-2', archive.read("EPUB/nav.xhtml"))
+
+    def test_sparse_original_page_numbers_survive_review_undo_and_legacy_compaction(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, work = root / "source.pdf", root / "job"
+            with pdf.open() as document:
+                for number in range(1, 7):
+                    page = document.new_page(width=440, height=400)
+                    page.insert_text((30, 40), f"Original page {number}")
+                document.set_toc([[1, f"Original page {number}", number] for number in range(1, 7)])
+                document.save(source)
+
+            selected = [1, 3, 5]
+            book = prepare(source, work, rights="Original test fixture", page_ranges=[[n, n] for n in selected])
+            self.assertEqual([page.number for page in book.pages], selected)
+            self.assertEqual([entry.source.page for entry in book.outline], selected)
+            self.assertEqual(book.pdf_page_count, 6)
+
+            path = work / "revisions" / book.revision / "bookir.json"
+            legacy = json.loads(path.read_bytes())
+            legacy.pop("source_page_count")
+            for number in (2, 4, 6):
+                legacy["pages"].append({"number": number, "width": 440, "height": 400, "rotation": 0,
+                                        "blocks": [], "excluded": True, "omissions": [{"reason": "outside_page_range",
+                                            "source": {"page": number, "bbox": [0, 0, 440, 400]}}]})
+            legacy["pages"].sort(key=lambda page: page["number"])
+            path.write_text(json.dumps(legacy), encoding="utf-8")
+            compact = refine_book(work, book.revision, {}, recover_regions=False)
+            self.assertNotEqual(compact.revision, book.revision)
+            stored, _ = read_revision(work, compact.revision)
+            self.assertEqual([page.number for page in stored.pages], selected)
+            self.assertEqual(stored.pdf_page_count, 6)
+            self.assertEqual(json.loads(path.read_bytes()), legacy)
+
+            edited = revise(work, stored.revision, 5, text_edit={"block": "p5-1", "text": "Corrected"}, manual=True)
+            self.assertEqual(edited.page_by_number(5).blocks[0].text, "Corrected")
+            self.assertEqual(edited.page_by_number(3).blocks[0].text, "Original page 3")
+            undone = undo_change(work, edited.revision, 5, edited.revision)
+            self.assertEqual(undone.page_by_number(5), stored.page_by_number(5))
+            self.assertEqual([page.number for page in undone.pages], selected)
 
     def test_survey_crop_keeps_graph_and_credit_while_excluding_adjacent_prose(self):
         def text_block(index, box, text):
@@ -129,6 +169,62 @@ class CoreAcceptance(unittest.TestCase):
             blocks = _scan_blocks(original, Path(tmp), proposals, [])
             self.assertEqual([block.kind for block in blocks], ["image", "text"])
             self.assertIn("outside", blocks[1].text)
+
+    def test_scan_preserves_connected_list_from_source_before_transcribing(self):
+        with TemporaryDirectory() as tmp, pdf.open() as document:
+            original = document.new_page(width=440, height=520)
+            for y, name in [(118, "Chapter 5"), (139, "Chapter 6")]:
+                original.insert_text((47, y), name, fontsize=12)
+                original.draw_line((119, y - 3), (250, y - 3))
+                original.insert_text((255, y), "A separate explanation", fontsize=12)
+            original.insert_text((45, 215), "An ordinary list", fontsize=12)
+            original.insert_text((45, 236), "A second list item", fontsize=12)
+            regions = [
+                ("text", (43, 126, 106, 142), "Chapter 6"),
+                ("list", (40, 103, 393, 148), "Chapter 5 A separate explanation"),
+                ("list", (40, 197, 393, 245), "An ordinary list\nA second list item"),
+            ]
+            proposals = [Proposal(engine="mineru", version="test", kind=kind, text=value,
+                                  source=SourceRef(page=1, bbox=bbox)) for kind, bbox, value in regions]
+            blocks = _scan_blocks(original, Path(tmp), proposals, [])
+            self.assertEqual([block.kind for block in blocks], ["image", "text"])
+            self.assertEqual(blocks[0].reason, "ocr_connected_diagram_source_region")
+            asset = blocks[0].asset
+            rect = pdf.Rect(asset.source.bbox)
+            self.assertTrue(rect.contains(pdf.Rect(regions[1][1])))
+            original_crop = original.get_pixmap(clip=rect, dpi=asset.dpi).tobytes("png")
+            self.assertEqual((Path(tmp) / asset.filename).read_bytes(), original_crop)
+            self.assertEqual(blocks[1].text, regions[2][2])
+
+    def test_scan_reassembles_split_connected_regions_between_headings(self):
+        with TemporaryDirectory() as tmp, pdf.open() as document:
+            original = document.new_page(width=440, height=520)
+            regions = []
+            for top, title in [(72, "Reading guide"), (192, "Ordinary columns")]:
+                original.insert_text((45, top), title, fontsize=15)
+                original.insert_text((45, top + 31), "Topic one", fontsize=12)
+                original.insert_text((45, top + 50), "Topic two", fontsize=12)
+                original.insert_text((247, top + 40), "An explanation across both lines", fontsize=10)
+                regions.extend([
+                    ("paragraph_title", (45, top - 15, 188, top + 2), title),
+                    ("text", (45, top + 17, 124, top + 33), "Topic one"),
+                    ("text", (45, top + 36, 125, top + 52), "Topic two"),
+                    ("text", (246, top + 26, 402, top + 43), "An explanation across both lines"),
+                ])
+            original.draw_line((156, 99), (221, 99))
+            original.draw_line((156, 118), (221, 118))
+            original.draw_line((221, 99), (221, 118))
+            original.draw_line((221, 108), (239, 108))
+            regions.insert(3, ("image", (153, 97, 242, 121), ""))
+            proposals = [Proposal(engine="mineru", version="test", kind=kind, text=value,
+                                  source=SourceRef(page=1, bbox=bbox)) for kind, bbox, value in regions]
+            blocks = _scan_blocks(original, Path(tmp), proposals, [])
+            self.assertEqual([block.kind for block in blocks],
+                             ["heading", "image", "heading", "text", "text", "text"])
+            self.assertEqual(blocks[1].reason, "ocr_connected_diagram_source_region")
+            crop = pdf.Rect(blocks[1].asset.source.bbox)
+            self.assertTrue(all(crop.contains(pdf.Rect(box)) for _, box, _ in regions[1:5]))
+            self.assertEqual(blocks[2].text, "Ordinary columns")
 
     def test_scan_finds_short_left_margin_heading_with_wider_definition(self):
         with TemporaryDirectory() as tmp:
@@ -332,6 +428,36 @@ class CoreAcceptance(unittest.TestCase):
         reloaded = Page.model_validate_json(page.model_dump_json())
         self.assertEqual(page_xhtml(book, reloaded), page_xhtml(book, page))
 
+    def test_sequential_references_keep_two_reading_columns_with_uneven_rows(self):
+        sections = [
+            ("heading", "Contents", (40, 28, 380, 48)),
+            ("heading", "First chapter", (40, 59, 125, 71)),
+        ]
+        for x, top, first in [(40, 78, 4), (260, 84, 10)]:
+            for index in range(6):
+                y = top + index * 39
+                name = "Long entry\nwith a second line" if index == 0 else "Short entry"
+                sections.append(("text", f"{name} {first + index:03d}", (x, y, x + 160, y + 26)))
+        blocks = [
+            Block(id=f"p1-{index}", kind=kind, text=text, sources=[SourceRef(page=1, bbox=box)])
+            for index, (kind, text, box) in enumerate(sections, 1)
+        ]
+        page = Page(number=1, width=480, height=540, rotation=0, blocks=blocks)
+        book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="en",
+                    rights="Original test fixture", pages=[page])
+        page.structure = page_structure(page)
+        self.assertEqual(page.structure.rows, [
+            [["p1-1"]],
+            [[f"p1-{index}" for index in range(2, 9)], [f"p1-{index}" for index in range(9, 15)]],
+        ])
+        xhtml = page_xhtml(book, page)
+        dom = ET.fromstring(xhtml)
+        entry = dom.find(".//*[@id='p1-3']")
+        self.assertEqual("".join(entry.itertext()), blocks[2].text)
+        self.assertEqual(entry.find(".//*[@class='toc-number']").text, "004")
+        _apply_page_source(book, page, xhtml.replace(">004</span>", ">003</span>", 1), LAYOUT)
+        self.assertEqual(page.blocks[2].text, "Long entry\nwith a second line 003")
+
     def test_column_settings_recalculate_saved_page_rows(self):
         boxes = [(40, 40, 200, 60), (260, 40, 430, 60), (40, 110, 200, 130), (260, 110, 430, 130)]
         blocks = [Block(id=f"p1-{index}", kind="text", text=f"Block {index}",
@@ -377,6 +503,28 @@ class CoreAcceptance(unittest.TestCase):
                 row = ET.fromstring(page_xhtml(book, page, layout=layout)).find(".//*[@class='page-band']")
                 self.assertEqual(row.get("data-align"), expected)
                 self.assertIs(page_structure(page, layout), page.structure)
+
+    def test_pdf_footer_alignment_keeps_its_page_number_and_leaves_body_rows_in_place(self):
+        values = [("Body", (50, 100, 460, 140)), ("4", (70, 600, 80, 610)),
+                  ("Body note", (70, 880, 360, 891)), ("Mixed with body", (380, 880, 488, 891)),
+                  ("002", (60, 936, 75, 948)), ("Printed footer", (82, 936, 300, 948))]
+        blocks = [Block(id=f"p1-{index}", kind="text", text=text, sources=[SourceRef(page=1, bbox=box)])
+                  for index, (text, box) in enumerate(values, 1)]
+        proposals = [Proposal(engine="mineru", version="test", kind=kind,
+                              source=SourceRef(page=1, bbox=box))
+                     for kind, box in [("page_number", values[1][1]), ("footer", values[3][1]),
+                                       ("footer", (82.00003, 936, 300.00003, 948))]]
+        page = Page(number=1, width=1000, height=1000, rotation=0, blocks=blocks, proposals=proposals)
+        book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="en",
+                    rights="Original test fixture", pages=[page])
+        for alignment, expected in [("right", "right"), ("geometry", "left")]:
+            for position, order in [("last", ["p1-6", "p1-5"]), ("source", ["p1-5", "p1-6"])]:
+                with self.subTest(alignment=alignment, position=position):
+                    layout = LAYOUT.model_copy(update={"footer_alignment": alignment, "footer_number_position": position})
+                    rows = ET.fromstring(page_xhtml(book, page, layout=layout)).findall(".//*[@class='page-band']")
+                    self.assertEqual([row.get("data-align") for row in rows], ["left", "left", "left", expected])
+                    self.assertEqual([lane[0][0].get("id") for lane in rows[-1]], order)
+        self.assertEqual(page_structure(page).rows[-1], [["p1-5"], ["p1-6"]])
 
     def test_indent_modes_and_body_style_use_same_existing_book(self):
         texts = ["Source paragraph", "Plain paragraph", "Heading", "Publisher caption", "Hand styled", "• List item"]

@@ -9,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 from .extract import digest_file
 from .layout_settings import LAYOUT
 from .list_markers import LIST_MARKER
-from .scan_layout import page_structure, relative_box, row_alignments
+from .scan_layout import PAGE_REFERENCE, footer_row_numbers, page_structure, relative_box, row_alignments
 
 
 def _em(value):
@@ -32,6 +32,13 @@ def epub_style(layout=LAYOUT):
 .page-item > * {{ margin: 0; max-width: 100%; }}
 .flow-text {{ white-space: pre-wrap; }}
 h1.flow-text {{ font-size: {_em(layout.heading_font_size)}; line-height: {layout.heading_line_height:g}; }}
+.page-band.toc-columns {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }}
+.toc-line {{ display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: end; column-gap: .5em; }}
+.toc-label {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
+.toc-number {{ text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }}
+@media (max-width: 30em) {{
+  .page-band.toc-columns {{ grid-template-columns: minmax(0, 1fr); }}
+}}
 figure img {{ display: block; max-width: 100%; height: auto; }}
 table {{ border-collapse: collapse; width: {round(layout.table_width * 100, 8):g}%; table-layout: {layout.table_layout}; }}
 td {{ border: 1px solid #777; padding: {_em(layout.table_cell_padding)}; }}
@@ -118,9 +125,24 @@ def _indent_style(block, layout, non_paragraph_regions):
     return None
 
 
-def _element(block, layout, non_paragraph_regions):
-    style = block.style if block.style is not None else _indent_style(block, layout, non_paragraph_regions)
+def _reference_text(text, terms):
+    start = 0
+    for match in PAGE_REFERENCE.finditer(text):
+        yield (f'<div class="toc-line"><span class="toc-label">{_emphasis(text[start:match.end(1)], terms)}</span>'
+               f'{escape(match[2])}<span class="toc-number">{match[3]}</span>{escape(match[4])}</div>{match[5]}')
+        start = match.end()
+    if start < len(text):
+        yield f'<div class="toc-label">{_emphasis(text[start:], terms)}</div>'
+
+
+def _element(block, layout, non_paragraph_regions, *, page_reference=False):
+    style = block.style
+    if style is None and not page_reference:
+        style = _indent_style(block, layout, non_paragraph_regions)
     attrs = f' style="{_attr(style)}"' if style else ""
+    if page_reference:
+        content = "".join(_reference_text(block.text, block.bold_terms))
+        return f'<div id="{block.id}" class="toc-lines"{attrs}>{content}</div>'
     if block.text is not None:
         tag = "h1" if block.kind == "heading" else "p"
         content = _emphasis(block.text, block.bold_terms)
@@ -141,19 +163,33 @@ def _element(block, layout, non_paragraph_regions):
 def _page_layout(page, layout):
     blocks = {block.id: block for block in page.blocks}
     boxes = {identifier: relative_box(block, page) for identifier, block in blocks.items()}
-    rows = page_structure(page, layout).rows
+    structure = page_structure(page, layout)
+    rows = structure.rows
+    page_references = set(structure.page_references)
     alignments = row_alignments(rows, boxes, {block.id for block in page.blocks if block.kind == "text"}, layout)
+    footer_rows = footer_row_numbers(page, rows, layout)
     non_paragraph_regions = set()
     if layout.indent_mode == "fixed":
         non_paragraph_regions = {proposal.source.bbox for proposal in page.proposals if proposal.kind != "text"}
     bands = []
-    for row, alignment in zip(rows, alignments, strict=True):
+    for index, (row, alignment) in enumerate(zip(rows, alignments, strict=True)):
+        if index in footer_rows:
+            if layout.footer_alignment == "right":
+                alignment = "right"
+            if layout.footer_number_position == "last" and (numbers := footer_rows[index]):
+                text_lanes = [[key for key in lane if key not in numbers] for lane in row]
+                number_lanes = [[key for key in lane if key in numbers] for lane in row]
+                row = [lane for lane in (*text_lanes, *number_lanes) if lane]
         lanes = []
         for lane in row:
-            items = "".join(f'<div class="page-item">{_element(blocks[identifier], layout, non_paragraph_regions)}</div>'
-                            for identifier in lane)
+            items = "".join(
+                f'<div class="page-item">{_element(blocks[key], layout, non_paragraph_regions,
+                                                   page_reference=key in page_references)}</div>'
+                for key in lane
+            )
             lanes.append(f'<div class="page-lane">{items}</div>')
-        bands.append(f'<div class="page-band" data-align="{alignment}">{"".join(lanes)}</div>')
+        classes = "page-band toc-columns" if any(page_references.intersection(lane) for lane in row) else "page-band"
+        bands.append(f'<div class="{classes}" data-align="{alignment}">{"".join(lanes)}</div>')
     return f'<div class="page-layout">{"".join(bands)}</div>'
 
 

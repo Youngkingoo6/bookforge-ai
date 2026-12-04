@@ -185,7 +185,8 @@ def _processing_progress(job):
     if automatic_scan(job) and job.pages:
         mode = scan_mode(job)
         checkpoints = scan_checkpoints(job.directory, mode=mode, ocr=job.parser == "ocr")
-        spans = scan_ranges(mode, job.pages, job.page_ranges, settings=job_system_settings(job))
+        spans = scan_ranges(mode, job.pages, job.page_ranges, settings=job_system_settings(job),
+                            workers=job.payload.get("scan_workers", 1))
         pending = [(first, last) for first, last in spans
                    if not (checkpoints / f"{first}-{last}.json").is_file()]
         total = sum(last - first + 1 for first, last in spans)
@@ -419,13 +420,22 @@ def _require_selected_page(job, number):
         raise HTTPException(404, "该页不在项目的转换范围内")
 
 
+def _current_page(job, number):
+    _require_selected_page(job, number)
+    book, _ = _current_book(job)
+    page = book.page_by_number(number)
+    if page is None:
+        raise HTTPException(404, "页面不存在")
+    return book, page
+
+
 @app.get("/api/jobs/{identifier}/book")
 def book_info(identifier: UUID):
     with Session() as session:
         job = _job(session, identifier)
     book, _ = _current_book(job)
     return {"revision": book.revision, "parent_revision": book.parent_revision,
-            "outline": book.outline,
+            "outline": book.outline, "source_page_count": book.pdf_page_count,
             "pages": [{"number": p.number, "width": p.width, "height": p.height, "excluded": p.excluded,
                        "fallback": any(b.kind == "page" for b in p.blocks)}
                       for p in book.pages if not p.outside_page_range]}
@@ -435,11 +445,7 @@ def book_info(identifier: UUID):
 def page_info(identifier: UUID, number: int):
     with Session() as session:
         job = _job(session, identifier)
-    _require_selected_page(job, number)
-    book, _ = _current_book(job)
-    if not 1 <= number <= len(book.pages):
-        raise HTTPException(404, "页面不存在")
-    page = book.pages[number - 1]
+    _, page = _current_page(job, number)
     return {**page.model_dump(mode="json"),
             "note_groups": [[block.id for block in group] for group in note_groups(page)],
             "margin_numbers": list(margin_number_ids(page))}
@@ -471,10 +477,7 @@ def book_history(identifier: UUID):
 def page_picture(identifier: UUID, number: int):
     with Session() as session:
         job = _job(session, identifier)
-    _require_selected_page(job, number)
-    book, _ = _current_book(job)
-    if not 1 <= number <= len(book.pages):
-        raise HTTPException(404, "页面不存在")
+    _current_page(job, number)
     with PDF_LOCK, pdf.open(job.directory / "source.pdf") as document:
         page = document[number - 1]
         scale = min(2, 1600 / page.rect.width, 2000 / page.rect.height)
@@ -486,12 +489,9 @@ def page_picture(identifier: UUID, number: int):
 def epub_source(identifier: UUID, number: int):
     with Session() as session:
         job = _job(session, identifier)
-    _require_selected_page(job, number)
-    book, _ = _current_book(job)
-    if not 1 <= number <= len(book.pages):
-        raise HTTPException(404, "页面不存在")
+    book, page = _current_page(job, number)
     layout = read_layout_settings()
-    return {"revision": book.revision, "xhtml": page_xhtml(book, book.pages[number - 1], layout=layout),
+    return {"revision": book.revision, "xhtml": page_xhtml(book, page, layout=layout),
             "css": epub_style(layout)}
 
 
