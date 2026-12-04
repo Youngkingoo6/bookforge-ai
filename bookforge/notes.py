@@ -55,14 +55,19 @@ def note_groups(page, structure=None):
     return [[blocks[identifier] for identifier in group] for group in structure.note_groups]
 
 
+def _margin_number(text):
+    """Match a whole margin number, including a printed or OCR-escaped trailing star."""
+    return re.fullmatch(r"(\d+)(?:\\?\*)?", (text or "").strip())
+
+
 def margin_number_ids(page, *, include_annotations=False):
     for block in page.blocks:
         if (block.folio or (block.annotation and not include_annotations)
-                or not (block.text or "").strip().isdecimal()):
+                or not (number := _margin_number(block.text))):
             continue
         x0, y0, x1, y1 = block.sources[0].bbox
         narrow = x1 - x0 < .05 * page.width and (x1 < .10 * page.width or x0 > .89 * page.width)
-        joined_to_symbol = (len(block.text.strip()) == 3 and x1 - x0 < .09 * page.width
+        joined_to_symbol = (len(number[1]) == 3 and x1 - x0 < .09 * page.width
                             and x0 > .85 * page.width and x1 > .90 * page.width)
         if (narrow or joined_to_symbol) and .08 * page.height < y0 < y1 < .90 * page.height:
             yield block.id
@@ -74,14 +79,14 @@ def page_without_numeric_margin_notes(page, layout):
     groups = note_groups(page)
     grouped = {block.id for group in groups for block in group}
     omit = {block.id for group in groups
-            if all(block.annotation == "margin" and (block.text or "").strip().isdecimal() for block in group)
+            if all(block.annotation == "margin" and _margin_number(block.text) for block in group)
             for block in group if not (block.folio or block.caption_for)}
     edge_numbers = set(margin_number_ids(page))
     prose = [block.sources[0].bbox for block in page.blocks if block.kind == "text" and not block.annotation
              and len((block.text or "").strip()) >= 12]
     for block in page.blocks:
         if (block.id in grouped or block.folio or block.caption_for or block.align_page_numbers
-                or not (block.text or "").strip().isdecimal() or len(block.sources) != 1):
+                or not _margin_number(block.text) or len(block.sources) != 1):
             continue
         box = block.sources[0].bbox
         kinds = {p.kind for p in page.proposals

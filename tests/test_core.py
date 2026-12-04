@@ -1014,20 +1014,25 @@ class CoreAcceptance(unittest.TestCase):
                   block(4, "017", 5, 370, folio="number"), block(5, "22", 330, 200, annotation="footnote"),
                   block(6, "Term:", 325, 105, annotation="margin"),
                   block(7, "42", 325, 117, annotation="margin"), block(8, "0", 325, 150, annotation="margin"),
-                  block(9, "12", 65, 78)]
+                  block(9, "12", 65, 78), block(10, r"1\*", 7, 60, 12),
+                  block(11, "* 编者注", 6, 330, annotation="footnote"),
+                  block(12, "1* 见正文", 5, 210, annotation="margin")]
         page = Page(number=1, width=400, height=400, rotation=0, blocks=blocks)
         book = Book(title="Numbers", rights="", language="en", revision="0"*64, source_sha256="0"*64,
                     pages=[page], outline=[{"source":blocks[7].sources[0], "target":"p1-8", "level":1, "title":"Page"}])
         html = page_xhtml(book, page)
         root = ET.fromstring(html)
-        self.assertIsNone(root.find(".//*[@id='p1-2']"))
+        for n in (2, 3, 10):
+            self.assertIsNone(root.find(f".//*[@id='p1-{n}']"))
         self.assertIsNone(root.find(".//*[@id='p1-8']").text)
-        for n in (1, 3, 4, 5, 6, 7, 9):
+        for n in (1, 4, 5, 6, 7, 9, 11, 12):
             self.assertEqual(root.find(f".//*[@id='p1-{n}']").text, blocks[n-1].text)
         _apply_page_source(book, page, html.replace("A paragraph", "The paragraph"), LAYOUT)
         self.assertTrue(blocks[0].text.startswith("The paragraph"))
         kept = page_xhtml(book, page, layout=LAYOUT.model_copy(update={"numeric_margin_notes":"keep"}))
         self.assertIn("１２３４", kept)
+        self.assertIn(r"1\*", kept)
+        self.assertIn("123*", kept)
         self.assertEqual(ET.fromstring(kept).find(".//*[@id='p1-8']").text, "0")
 
     def test_page_note_types_and_existing_ocr_revision(self):

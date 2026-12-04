@@ -67,7 +67,7 @@ class LayoutSettings(BaseModel):
         "before_footer", "注释位置", "边注和原页脚注统一放在本页正文之后。",
         "页末注释", {"before_footer": "印刷页脚之前", "after_footer": "印刷页脚之后"})
     numeric_margin_notes: Literal["omit", "keep"] = _choice(
-        "omit", "纯数字边注", "只处理整条为数字的独立边注，原页和来源坐标保留。",
+        "omit", "数字边注（含星号）", "处理整条为数字或数字后带一个星号的独立边注，包括 OCR 转义的星号。",
         "页末注释", {"omit": "删除", "keep": "保留"})
     note_font_size: float = _rule(
         .82, "注释字号", "相对于正文字号，边注和脚注使用同一比例。",
