@@ -457,10 +457,14 @@ def _scan_blocks(page, assets, proposals, omissions, *, layout=settings.LAYOUT):
         if layout.section_icon_recovery == "enabled" and index + 1 < len(regions):
             label_box, label = regions[index + 1]
             news_icon = proposal.text.strip().casefold() == "news" and article_label(label.text)
-            reference_icon = (proposal.kind == "header" and proposal.text.strip() == "图"
-                              and label.text.strip() == "参考资料" and .7 <= rect.width / rect.height <= 1.4
-                              and rect.height >= 1.5 * label_box.height)
-            if (news_icon or reference_icon) and article_icon_matches(rect, label_box, page.rect.width, page.rect.height, layout):
+            reference_icon = proposal.kind == "header" and proposal.text.strip() == "图" and label.text.strip() == "参考资料"
+            untranscribed_icon = (proposal.kind in ("header", "image") and not proposal.text.strip()
+                                  and (article_label(label.text) or label.text.strip() == "参考资料"))
+            square_icon = (.7 <= rect.width / rect.height <= 1.4 and rect.height >= 1.5 * label_box.height
+                           and (reference_icon or untranscribed_icon))
+            if ((news_icon or square_icon)
+                    and article_icon_matches(rect, label_box, page.rect.width, page.rect.height, layout)
+                    and not (untranscribed_icon and uniform_region(page, rect))):
                 asset = _image(page, _padded(rect, page), assets, dpi=180)
                 blocks.append({"kind": "image", "sources": [asset.source], "asset": asset,
                                "reason": "ocr_image_source_region", "layout": "section-icon"})

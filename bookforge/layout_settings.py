@@ -141,7 +141,7 @@ class LayoutSettings(BaseModel):
         "页面间距", "em")
 
     section_icon_recovery: Literal["enabled", "disabled"] = _choice(
-        "enabled", "栏目标志保留原图", "转换时校正栏目名左侧被识别为 NEWS 的标志，以及「参考资料」左侧被识别为「图」的页眉图标。",
+        "enabled", "栏目标志保留原图", "转换时保留栏目名左侧的图标，包括识别为 NEWS、「参考资料」旁的「图」，以及未读出文字的栏目图标。",
         "下次转换 · 栏目标志", {"enabled": "保留标志原图", "disabled": "沿用 OCR 结果"})
     section_icon_gap: float = _rule(
         .04, "标志与栏目名最大间距", "标志与右侧栏目名须在同一行。间距按原页宽度计算。",

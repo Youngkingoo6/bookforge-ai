@@ -442,6 +442,14 @@ class CoreAcceptance(unittest.TestCase):
             self.assertEqual((icon.layout, icon.kind, label.text), ("section-icon", "image", "参考资料"))
             candidates[0].kind = "text"
             self.assertEqual(_scan_blocks(original, Path(tmp), candidates, [])[0].text, "图")
+            candidates[0].kind = "header"
+            candidates[0].text = ""
+            candidates[1].text = "案例研究"
+            icon, label, _ = _scan_blocks(original, Path(tmp), candidates, [])
+            self.assertEqual((icon.kind, icon.layout, label.text), ("image", "section-icon", "案例研究"))
+            blank = document.new_page(width=420, height=620)
+            self.assertEqual([b.text for b in _scan_blocks(blank, Path(tmp), candidates, [])],
+                             ["案例研究", "A separate example"])
 
     def test_row_alignment_uses_page_edges_after_grouping(self):
         cases = [((147, 561), 4, "left"), ((111, 919), 4, "center"), ((150, 900), 4, "center"),
