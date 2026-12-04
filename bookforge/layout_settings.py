@@ -79,6 +79,9 @@ class LayoutSettings(BaseModel):
         "auto", "条内换行", "根据可用宽度自动换行，也可同时保留原文中的换行。",
         "页末注释", {"auto": "自动换行", "preserve_breaks": "保留原文换行并自动折行"})
 
+    section_icon_display_height: float = _rule(
+        2.0, "栏目标志显示高度上限", "按正文字号等比缩小已识别的栏目标志。保存后应用于预览和导出。",
+        "插图与图注", "em", minimum=.5, maximum=6)
     figure_caption_detection: Literal["automatic", "linked"] = _choice(
         "automatic", "图注识别", "识别同栏图片下方的 OCR 图注，或连续排在图下的说明和图片来源。已关联的图注始终保留。",
         "插图与图注", {"automatic": "自动识别", "linked": "仅使用已明确关联的图注"})

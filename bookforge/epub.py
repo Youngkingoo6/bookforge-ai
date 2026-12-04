@@ -53,6 +53,7 @@ h1.flow-text {{ font-size: {_em(layout.heading_font_size)}; line-height: {layout
   .page-band.toc-columns {{ grid-template-columns: minmax(0, 1fr); }}
 }}
 figure img {{ display: block; max-width: 100%; height: auto; }}
+figure img.section-icon {{ max-height: {_em(layout.section_icon_display_height)}; width: auto; }}
 table {{ border-collapse: collapse; width: {round(layout.table_width * 100, 8):g}%; table-layout: {layout.table_layout}; }}
 td {{ border: 1px solid #777; padding: {_em(layout.table_cell_padding)}; }}
 """
@@ -176,7 +177,8 @@ def _element(block, layout, non_paragraph_regions, *, page_reference=False, figu
         x0, _, x1, _ = block.asset.source.bbox
         # PDF points are 1/72 inch; XHTML image dimensions use 96 CSS pixels per inch.
         width = f' width="{max(1, round((x1 - x0) * 96 / 72))}"'
-    return (f'<figure id="{block.id}"{figure_class}{attrs}><img class="{block.kind}"{width} src="assets/{block.asset.filename}" '
+    image_class = f"{block.kind} section-icon" if block.layout == "section-icon" else block.kind
+    return (f'<figure id="{block.id}"{figure_class}{attrs}><img class="{image_class}"{width} src="assets/{block.asset.filename}" '
             f'alt="{_attr(alt)} · {block.sources[0].page}"/></figure>')
 
 

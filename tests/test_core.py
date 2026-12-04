@@ -426,6 +426,9 @@ class CoreAcceptance(unittest.TestCase):
                         rights="Original test fixture", pages=[page])
             row = ET.fromstring(page_xhtml(book, page)).find(".//*[@class='page-band']")
             self.assertIsNotNone(row[0].find(".//{*}img"))
+            self.assertIn("section-icon", row[0].find(".//{*}img").get("class").split())
+            small_icons = LAYOUT.model_copy(update={"section_icon_display_height": 1.5})
+            self.assertIn("figure img.section-icon { max-height: 1.5em;", epub_style(small_icons))
             self.assertEqual(row[-1][0][0].text, "A separate example")
             for values in ({"section_icon_recovery": "disabled"}, {"section_icon_gap": .001},
                            {"section_icon_width": .01}, {"section_icon_height": .01}):
