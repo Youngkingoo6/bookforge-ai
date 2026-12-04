@@ -145,6 +145,15 @@ class CoreAcceptance(unittest.TestCase):
             blocks = _scan_blocks(original, Path(tmp), proposals, [])
             self.assertEqual([block.text for block in blocks],
                              ["• Single item", "• First item\n• Second item", "- Literal dash and ISBN 978-7"])
+            for proposal, text, expected in (
+                (proposals[0], "·Single item", "•Single item"),
+                (proposals[1], "· First item\n·Second item", "• First item\n•Second item"),
+                (proposals[2], "· Literal dash", "· Literal dash"),
+                (proposals[0], "A·B", "A·B"),
+                (proposals[0], "· First\n· Second", "· First\n· Second"),
+            ):
+                self.assertEqual(scan_text(proposal.model_copy(update={"text": text}), 420, source_page=original),
+                                 expected)
 
     def test_simple_inline_math_keeps_prose_reflowable(self):
         value = Proposal(engine="mineru", version="test", kind="text",

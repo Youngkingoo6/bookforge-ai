@@ -1,4 +1,4 @@
-"""Recover printed list markers when OCR returns Markdown dashes."""
+"""Recover printed bullets when OCR returns dashes or middle dots."""
 
 import re
 
@@ -68,16 +68,16 @@ def _printed_markers(page, source, count):
 
 def format_list_markers(text, page, bounds):
     marks = list(LIST_MARKER.finditer(text))
-    if not marks or not any(mark.group("marker").endswith("-") for mark in marks):
+    if not any(mark.group("marker") != "•" for mark in marks):
         return text
-    # A dash after an unmarked line in plain OCR text has no reliable position in the source.
+    # A marker after an unmarked first line has no reliable position in the source.
     if marks[0].start() != 0:
         return text
     markers = _printed_markers(page, pdf.Rect(bounds), len(marks))
     if len(markers) != len(marks):
         return text
     for mark, round_dot in reversed(list(zip(marks, markers, strict=True))):
-        if round_dot and mark.group("marker").endswith("-"):
+        if round_dot and mark.group("marker") != "•":
             start, end = mark.span("marker")
             text = text[:start] + "•" + text[end:]
     return text
