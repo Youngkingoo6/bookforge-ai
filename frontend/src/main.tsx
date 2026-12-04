@@ -2,7 +2,7 @@ import { type FormEvent, type ReactNode, useEffect, useEffectEvent, useLayoutEff
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { ArrowLeft, BookOpen, CheckCircle2, ChevronLeft, ChevronRight,
-  Clock3, Download, FileText, FileUp, Library, ListTree, Plus, ScanLine, ShieldCheck, Trash2, Upload, X } from 'lucide-react'
+  Clock3, Download, FileText, FileUp, Library, ListTree, Plus, ScanLine, ShieldCheck, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
 import './styles.css'
 
 type Job = {
@@ -28,6 +28,12 @@ type Book = { revision: string; parent_revision: string | null; pages: PageSumma
   outline: OutlineEntry[] }
 type OutlineEntry = { title: string; level: number; source: Source; target: string }
 type EpubSource = { revision: string; xhtml: string; css: string }
+type SettingsField = { title: string; description: string; group: string } & (
+  { type: 'integer' | 'number'; unit: '%' | '行' | 'em' | '倍' | '页' | '秒' | 'MiB' | '字符'; minimum: number; maximum?: number } |
+  { type: 'string'; enum: string[]; labels: Record<string, string> })
+type SettingsValues = Record<string, number | string>
+type SettingsConfig = { values: SettingsValues; defaults: SettingsValues; fields: Record<string, SettingsField> }
+type SettingsSection = 'system' | 'layout'
 type EditorMode = 'preview' | 'source'
 type Change = { id: string; page: number; block: string | null; mode: string; title: string; content: string; previous: string; created_at: number }
 type ReviewHistory = { revision: string; changes: Change[] }
@@ -49,10 +55,23 @@ const processingStages: Record<string, string> = {
   recognizing: '识别文字和图表', saving_batch: '整理识别结果', preparing_preview: '生成 EPUB 预览',
   exporting: '导出和校验电子书', processing: '处理中',
 }
-const PDF_LIMIT_MIB = 1024
-const PARSER_LIMIT_MIB = 128
 const MIB = 1024 * 1024
-const CORRECTION_LIMIT = 30000
+const SETTINGS_LABELS: Record<SettingsSection, string> = { system: '系统配置', layout: '排版设置' }
+
+function settingsSection(value: string | null): SettingsSection | null {
+  return value === 'system' || value === 'layout' ? value : null
+}
+
+function settingsUrl(section: SettingsSection | null) {
+  const url = new URL(location.href)
+  if (section) url.searchParams.set('settings', section)
+  else url.searchParams.delete('settings')
+  return url
+}
+
+function uploadSize(mib: number) {
+  return mib % 1024 === 0 ? `${mib / 1024} GiB` : `${mib} MiB`
+}
 
 function pageRangeLabel(ranges: NonNullable<Job['page_ranges']>) {
   return ranges.map(([first, last]) => first === last ? String(first) : `${first}–${last}`).join('、')
@@ -633,7 +652,7 @@ function PageContent({ summary, job, revision, onEpubLoaded, children }: {
   const [error, setError] = useState('')
   const finishLoad = useEffectEvent(onEpubLoaded)
   useEffect(() => {
-    if (summary.excluded || epub?.revision === revision) return
+    if (summary.excluded) return
     const control = new AbortController()
     setError('')
     api<EpubSource>(`/jobs/${job}/pages/${summary.number}/epub-source`, { signal: control.signal })
@@ -643,7 +662,7 @@ function PageContent({ summary, job, revision, onEpubLoaded, children }: {
         finishLoad(source)
       }).catch(problem => { if (!control.signal.aborted) setError(problem.message) })
     return () => control.abort()
-  }, [summary.excluded, job, revision, summary.number, epub?.revision])
+  }, [summary.excluded, job, revision, summary.number])
 
   return <div className="comparison-page" id={`compare-page-${summary.number}`}>
     {children(epub, error)}
@@ -766,8 +785,9 @@ function RescanDialog({ available, busy, error, onClose, onStart }: {
   </dialog>
 }
 
-function UploadForm({ dialog, onCreate, available }: {
+function UploadForm({ dialog, onCreate, available, limits }: {
   dialog: React.RefObject<HTMLDialogElement | null>; onCreate: (job: Job) => void; available: ScanModes
+  limits: SettingsValues | null
 }) {
   const [file, setFile] = useState<File | null>(null)
   const [parserSelection, setParserSelection] = useState<string | null>(null)
@@ -776,18 +796,25 @@ function UploadForm({ dialog, onCreate, available }: {
   const [error, setError] = useState('')
   const [rangeError, setRangeError] = useState('')
   const [busy, setBusy] = useState(false)
+  const pdfLimit = Number(limits?.pdf_upload_mib)
+  const parserLimit = Number(limits?.parser_upload_mib)
+  const requestLimit = Number(limits?.gateway_request_mib)
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!file) { setError('请选择一个 PDF 文件。'); return }
     const element = event.currentTarget
     const form = new FormData(element)
-    if (file.size > PDF_LIMIT_MIB * MIB) {
-      setError(`PDF 文件超过 ${PDF_LIMIT_MIB} MiB。`)
+    if (file.size > pdfLimit * MIB) {
+      setError(`PDF 文件超过 ${uploadSize(pdfLimit)}。`)
       return
     }
     const result = form.get('parser_file')
-    if (result instanceof File && result.size > PARSER_LIMIT_MIB * MIB) {
-      setError(`模型结果文件超过 ${PARSER_LIMIT_MIB} MiB。`)
+    if (result instanceof File && result.size > parserLimit * MIB) {
+      setError(`模型结果文件超过 ${uploadSize(parserLimit)}。`)
+      return
+    }
+    if (file.size + (result instanceof File ? result.size : 0) > requestLimit * MIB) {
+      setError(`上传文件合计超过网关请求上限 ${uploadSize(requestLimit)}。`)
       return
     }
     form.set('pdf_file', file)
@@ -819,7 +846,7 @@ function UploadForm({ dialog, onCreate, available }: {
         onDrop={event => { event.preventDefault(); setFile(event.dataTransfer.files[0] ?? null) }}>
         <FileUp size={27} aria-hidden />
         <strong>{file?.name ?? '选择 PDF，或拖到此处'}</strong>
-        <span>PDF 最大 {PDF_LIMIT_MIB / 1024} GiB</span>
+        {limits && <span>PDF 最大 {uploadSize(pdfLimit)}</span>}
         <input type="file" accept=".pdf,application/pdf" aria-label="PDF 文件"
           onChange={event => setFile(event.currentTarget.files?.[0] ?? null)} />
       </label>
@@ -844,7 +871,7 @@ function UploadForm({ dialog, onCreate, available }: {
       </select></label>
       {!localScan && <p id="local-ocr-hint" className="field-hint">本机 OCR 暂不可用，请上传已有的模型结果文件。</p>}
       {parser === 'ocr' ? <ScanModeField available={available} /> :
-        <label>模型结果文件 · 最大 {PARSER_LIMIT_MIB} MiB
+        <label>模型结果文件{limits && ` · 最大 ${uploadSize(parserLimit)}`}
           <input name="parser_file" type="file" accept={parser === 'mineru' ? '.json,.zip' : '.json'} required />
         </label>}
       {error && <p className="error" role="alert">{error}</p>}
@@ -854,6 +881,122 @@ function UploadForm({ dialog, onCreate, available }: {
           {busy ? '正在上传…' : '开始解析'}</button></div>
     </form>
   </dialog>
+}
+
+function settingsPercent(value: number) {
+  return Number((value * 100).toPrecision(15))
+}
+
+function settingsInputs(config: SettingsConfig, values: SettingsValues) {
+  return Object.fromEntries(Object.entries(config.fields).map(([key, field]) => {
+    const value = values[key]
+    return [key, String(field.type !== 'string' && field.unit === '%' ? settingsPercent(Number(value)) : value)]
+  }))
+}
+
+function SettingsInput({ name, field, value, onChange }: {
+  name: string; field: SettingsField; value: string; onChange: (value: string) => void
+}) {
+  const id = `setting-${name}`
+  return <div className="settings-field">
+    <label htmlFor={id}>{field.title}</label>
+    <div className="settings-input">{field.type === 'string' ?
+      <select id={id} name={name} value={value} aria-describedby={`${id}-hint`}
+        onChange={event => onChange(event.currentTarget.value)}>
+        {field.enum.map(option => <option key={option} value={option}>{field.labels[option]}</option>)}
+      </select> : <>
+        <input id={id} name={name} type="number" required aria-describedby={`${id}-unit ${id}-hint`}
+          min={field.unit === '%' ? settingsPercent(field.minimum) : field.minimum}
+          max={field.maximum === undefined || field.unit !== '%' ? field.maximum : settingsPercent(field.maximum)}
+          step={field.type === 'integer' ? 1 : 'any'} value={value}
+          onChange={event => onChange(event.currentTarget.value)} />
+        <span id={`${id}-unit`}>{field.unit}</span>
+      </>}</div>
+    <p id={`${id}-hint`}>{field.description}</p>
+  </div>
+}
+
+function SettingsPage({ section, onNavigate, onSave }: {
+  section: SettingsSection; onNavigate: (section: SettingsSection | null) => void
+  onSave: (section: SettingsSection, values: SettingsValues) => void
+}) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  const [config, setConfig] = useState<SettingsConfig | null>(null)
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState('')
+  const endpoint = `/${section}-settings`
+  const title = SETTINGS_LABELS[section]
+
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true })
+    const control = new AbortController()
+    api<SettingsConfig>(endpoint, { signal: control.signal, cache: 'no-store' }).then(settings => {
+      if (control.signal.aborted) return
+      setConfig(settings)
+      setValues(settingsInputs(settings, settings.values))
+    }).catch(problem => { if (!control.signal.aborted) setError(problem.message) })
+    return () => control.abort()
+  }, [endpoint])
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!config || saving) return
+    setSaving(true)
+    setSaved(false)
+    setError('')
+    const settings = Object.fromEntries(Object.entries(config.fields).map(([key, field]) => {
+      if (field.type === 'string') return [key, values[key]]
+      const value = Number(values[key])
+      return [key, field.unit === '%' ? value / 100 : value]
+    }))
+    try {
+      const result = await post<{ values: SettingsValues }>(endpoint, settings)
+      setConfig({ ...config, values: result.values })
+      setValues(settingsInputs(config, result.values))
+      onSave(section, result.values)
+      setSaved(true)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : `${title}保存失败。`)
+    } finally { setSaving(false) }
+  }
+
+  const fields = Object.entries(config?.fields ?? {})
+  const groups = Array.from(new Set(fields.map(([, field]) => field.group)))
+  return <section className="settings-page" aria-labelledby="settings-title">
+    <button className="back-link" type="button" disabled={saving} onClick={() => onNavigate(null)}>
+      <ArrowLeft size={16} aria-hidden />返回工作台</button>
+    <nav className="tabs settings-nav" aria-label="设置菜单">
+      {(['system', 'layout'] as const).map(item => <button key={item} type="button" disabled={saving}
+        className={section === item ? 'tab-selected' : ''} aria-current={section === item ? 'page' : undefined}
+        onClick={() => onNavigate(item)}>{SETTINGS_LABELS[item]}</button>)}
+    </nav>
+    <header className="settings-heading"><h1 ref={heading} id="settings-title" tabIndex={-1}>{title}</h1>
+      <p>{section === 'system'
+        ? '保存后，新作业和手动重试使用新配置。已排队或运行中的作业沿用原配置。'
+        : '适用于工作台的所有书籍。保存后更新预览，已导出的文件可重新导出。'}</p></header>
+    <form onSubmit={save} className="settings-form">
+      {!config && !error && <p role="status">正在读取{title}…</p>}
+      {config && <div className="settings-fields">
+        {groups.map(group => <fieldset key={group} disabled={saving}>
+          <legend>{group}</legend>
+          <div className="settings-field-grid">
+            {fields.filter(([, field]) => field.group === group).map(([key, field]) => <SettingsInput key={key}
+              name={key} field={field} value={values[key] ?? ''}
+              onChange={value => { setValues(current => ({ ...current, [key]: value })); setSaved(false) }} />)}
+          </div>
+        </fieldset>)}
+      </div>}
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="settings-actions">
+        <button type="button" className="button secondary" disabled={!config || saving}
+          onClick={() => { if (config) { setValues(settingsInputs(config, config.defaults)); setSaved(false); setError('') } }}>恢复默认值</button>
+        {saved && <span className="settings-saved" role="status"><CheckCircle2 size={17} aria-hidden />{title}已保存</span>}
+        <button type="submit" className="button primary" disabled={!config || saving}>{saving ? '正在保存…' : '保存并应用'}</button>
+      </div>
+    </form>
+  </section>
 }
 
 function App() {
@@ -880,6 +1023,8 @@ function App() {
   const [mineru, setMineru] = useState(false)
   const [advancedAvailable, setAdvancedAvailable] = useState(false)
   const [rescanOpen, setRescanOpen] = useState(false)
+  const [settingsPage, setSettingsPage] = useState(() => settingsSection(new URLSearchParams(location.search).get('settings')))
+  const [systemLimits, setSystemLimits] = useState<SettingsValues | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
   const job = activeProject?.id === active ? activeProject : null
   const revision = job?.revision
@@ -906,6 +1051,21 @@ function App() {
   useEffect(() => {
     if (sourceDraft && sourceDraft.revision !== revision) setSourceDraft(null)
   }, [revision, sourceDraft])
+
+  useEffect(() => {
+    let control: AbortController | undefined
+    function refreshLimits() {
+      control?.abort()
+      const current = new AbortController()
+      control = current
+      api<{ values: SettingsValues }>('/system-settings', { signal: current.signal, cache: 'no-store' }).then(result => {
+        if (!current.signal.aborted) setSystemLimits(result.values)
+      }).catch(() => {})
+    }
+    refreshLimits()
+    window.addEventListener('focus', refreshLimits)
+    return () => { control?.abort(); window.removeEventListener('focus', refreshLimits) }
+  }, [settingsPage])
 
   useEffect(() => {
     const control = new AbortController()
@@ -991,12 +1151,21 @@ function App() {
   useEffect(() => {
     const restoreProject = () => {
       const route = new URLSearchParams(location.search)
-      openProject(route.get('job') ?? '')
+      setSettingsPage(settingsSection(route.get('settings')))
+      const identifier = route.get('job') ?? ''
+      if (identifier !== active) openProject(identifier)
       setPageNumber(Math.max(1, Number.parseInt(route.get('page') ?? '', 10) || 1))
     }
     window.addEventListener('popstate', restoreProject)
     return () => window.removeEventListener('popstate', restoreProject)
-  }, [])
+  }, [active])
+
+  function navigateSettings(section: SettingsSection | null) {
+    if (section === settingsPage) return
+    history.pushState({}, '', settingsUrl(section))
+    setSettingsPage(section)
+    window.scrollTo(0, 0)
+  }
 
   function openProject(identifier: string, project: Job | null = null) {
     pendingPreviewSave.current = null
@@ -1094,7 +1263,8 @@ function App() {
   function textCorrection(draft: TextDraft, previewActions: ReactNode) {
     const saving = pendingPreviewSave.current === draft && (busy || draft.revision !== revision)
     const stale = draft.revision !== revision && !saving
-    const tooLong = draft.text.length > CORRECTION_LIMIT
+    const limit = Number(systemLimits?.text_correction_chars)
+    const tooLong = draft.text.length > limit && [...draft.text].length > limit
     const cannotSave = busy || !pageReady || draft.revision !== revision ||
       tooLong || !draft.text.trim() || !correctionDirty
     const save = () => {
@@ -1107,7 +1277,7 @@ function App() {
     }
     return <div data-inline-actions>
       {stale && <p className="error" role="alert">此页已更新，请取消后重新打开修正。</p>}
-      {tooLong && <p className="error" role="alert">文字不能超过 {CORRECTION_LIMIT} 个字符。</p>}
+      {tooLong && <p className="error" role="alert">文字不能超过 {limit} 个字符。</p>}
       <div className="move-controls">
         {previewActions}
         <button type="button" className="button secondary" disabled={busy} onClick={event => {
@@ -1187,15 +1357,19 @@ function App() {
     <header className="topbar">
       <a className="brand" href="/" aria-label="BookForge 首页"><span className="brand-icon"><BookOpen size={21} /></span>
         <span>BookForge <span className="brand-ai">AI</span></span></a>
-      <span className="app-label">{job ? '原文对照编辑器' : '电子书项目'}</span>
+      <span className="app-label">{settingsPage ? SETTINGS_LABELS[settingsPage] : job ? '原文对照编辑器' : '电子书项目'}</span>
       <div className="top-actions"><span className={`connection ${online ? '' : 'offline'}`} role="status"><i />
         {online ? '本地服务在线' : '正在连接本地服务'}</span>
-        {!job && <button className="button primary" type="button" onClick={() => dialog.current?.showModal()}>
+        {!settingsPage && <a className="button secondary settings-trigger" href={settingsUrl('system').href}
+          target="_blank" rel="noopener" title="在新标签页打开设置"><SlidersHorizontal size={17} aria-hidden />设置</a>}
+        {!settingsPage && !job && <button className="button primary" type="button" onClick={() => dialog.current?.showModal()}>
           <Plus size={17} />新建项目</button>}</div>
     </header>
 
     <main className="layout">
-      {!job ? <ProjectDashboard openProject={project => selectJob(project.id, project)} /> : <section className="main-stage">
+      {settingsPage ? <SettingsPage key={settingsPage} section={settingsPage} onNavigate={navigateSettings}
+        onSave={(section, values) => { if (section === 'system') setSystemLimits(values) }} /> :
+      !job ? <ProjectDashboard openProject={project => selectJob(project.id, project)} /> : <section className="main-stage">
         <button className="back-link" type="button" onClick={() => selectJob('')}>
           <ArrowLeft size={16} />返回项目</button>
         <div className="job-heading">
@@ -1215,6 +1389,8 @@ function App() {
             {revision && job.status !== 'ready' && <button className="button primary"
               disabled={busy || hasDraft} onClick={() => void act('export', { revision, kindle: true })}>
               <Download size={16} />导出 EPUB 与 AZW3</button>}
+            {revision && job.status === 'ready' && <button className="button secondary"
+              disabled={busy || hasDraft} onClick={() => void act('export', { revision, kindle: true })}>重新导出</button>}
             {job.downloads.filter(name => name === 'book.epub' || name === 'book.azw3').map(name =>
               <a key={name} className={`button ${name === 'book.epub' ? 'secondary' : 'primary'}`}
                 href={`/api/jobs/${job.id}/download/${name}`}><Download size={16} />{labels[name]}</a>)}
@@ -1376,7 +1552,8 @@ function App() {
           <p>解析完成后可以逐页对照 PDF 来源。</p></section>}
       </section>}
     </main>
-    <UploadForm dialog={dialog} available={availableModes} onCreate={newJob => selectJob(newJob.id, newJob)} />
+    {!settingsPage && <UploadForm dialog={dialog} available={availableModes} limits={systemLimits}
+      onCreate={newJob => selectJob(newJob.id, newJob)} />}
   </div>
 }
 

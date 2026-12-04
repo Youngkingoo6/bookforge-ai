@@ -4,10 +4,15 @@ from contextlib import contextmanager
 import fcntl
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import time
 
 from sqlalchemy import JSON, Boolean, Float, String, Text, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+
+from bookforge.layout_settings import LAYOUT, LayoutSettings
+
+from .system_settings import SYSTEM, SystemSettings
 
 DATA = Path(os.environ.get("BOOKFORGE_DATA", "bookforge-data")).resolve()
 EPUBCHECK = Path(os.environ.get("BOOKFORGE_EPUBCHECK", ".tools/epubcheck-5.4.0/epubcheck.jar")).resolve()
@@ -72,6 +77,36 @@ def file_lock(path, *, blocking=True, shared=False):
 
 def worker_lock(directory, *, blocking=True):
     return file_lock(directory / ".worker.lock", blocking=blocking)
+
+
+def _read_settings(name, defaults):
+    try:
+        return type(defaults).model_validate_json((DATA / name).read_bytes())
+    except FileNotFoundError:
+        return defaults
+
+
+def _save_settings(name, settings):
+    with TemporaryDirectory(dir=DATA) as directory:
+        staged = Path(directory) / name
+        staged.write_text(settings.model_dump_json(indent=2, exclude_defaults=True) + "\n", encoding="utf-8")
+        staged.replace(DATA / staged.name)
+
+
+def read_layout_settings() -> LayoutSettings:
+    return _read_settings("layout-settings.json", LAYOUT)
+
+
+def save_layout_settings(layout):
+    _save_settings("layout-settings.json", layout)
+
+
+def read_system_settings() -> SystemSettings:
+    return _read_settings("system-settings.json", SYSTEM)
+
+
+def save_system_settings(settings):
+    _save_settings("system-settings.json", settings)
 
 
 def initialize():

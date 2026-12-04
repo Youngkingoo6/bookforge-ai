@@ -11,10 +11,11 @@ from zipfile import ZipFile
 import pymupdf as pdf
 
 from bookforge.convert import export, prepare, read_revision, refine_book, revise, undo_change
-from bookforge.epub import page_xhtml
+from bookforge.epub import epub_style, page_xhtml
 from bookforge.review import active_page_changes, describe_change, latest_manual_changes, review_chain
 from bookforge.extract import _scan_blocks, digest_file, scan_text
 from bookforge.ir import Asset, Block, Book, Page, Proposal, SourceRef
+from bookforge.layout_settings import LAYOUT
 from bookforge.notes import classify_margin_notes, note_groups
 from bookforge.scan_layout import page_structure, survey_panel_crops
 
@@ -230,7 +231,7 @@ class CoreAcceptance(unittest.TestCase):
         self.assertEqual(rows[1], [["p1-6"]])
         self.assertEqual([[block.id for block in group] for group in note_groups(page)], [["p1-11"]])
 
-    def test_proportional_row_uses_each_box_original_width(self):
+    def test_box_coordinates_group_the_row_without_setting_element_dimensions(self):
         image_source = SourceRef(page=1, bbox=(41, 413, 82, 456))
         image = Block(id="p1-1", kind="image", sources=[image_source],
                       asset=Asset(sha256="0" * 64, media_type="image/png", source=image_source, method="render"))
@@ -254,7 +255,7 @@ class CoreAcceptance(unittest.TestCase):
         dom = ET.fromstring(page_xhtml(book, page))
         row = dom.find(".//*[@class='page-band']")
         self.assertEqual(len(row), 3)
-        self.assertIn("width:8.488613%", row[0].get("style"))
+        self.assertTrue(all(node.get("style") is None for node in row.iter()))
         self.assertEqual(row[2][0][0].text, "家庭经济学")
 
         page.blocks[-1].sources = [SourceRef(page=1, bbox=(253, 457, 316, 470))]
@@ -281,6 +282,37 @@ class CoreAcceptance(unittest.TestCase):
             self.assertIsNotNone(row[0].find(".//{*}img"))
             self.assertEqual(row[-1][0][0].text, "A separate example")
 
+    def test_row_alignment_uses_page_edges_after_grouping(self):
+        cases = [((147, 561), 4, "left"), ((111, 919), 4, "center"), ((150, 900), 4, "center"),
+                 ((100, 850), 4, "center"), ((150, 901), 4, "right"), ((99, 850), 4, "left"),
+                 ((25, 974), 4, "center"), ((25, 975), 4, "center"), ((25, 976), 4, "left"),
+                 ((100, 900), 499, "center"), ((100, 900), 500, "center"),
+                 ((100, 900), 501, "space-between"), ((10, 980), 501, "space-between")]
+        for (left, right), gap, expected in cases:
+            with self.subTest(left=left, right=right, gap=gap):
+                middle = (left + right) / 2
+                blocks = [Block(id=f"p1-{i}", kind="text", text=f"Block {i}",
+                                sources=[SourceRef(page=1, bbox=(x0, 10, x1, 20))])
+                          for i, (x0, x1) in enumerate(((left, middle - gap / 2), (middle + gap / 2, right)), 1)]
+                page = Page(number=1, width=1000, height=700, rotation=0, blocks=blocks)
+                book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="en",
+                            rights="Original test fixture", pages=[page])
+                row = ET.fromstring(page_xhtml(book, page)).find(".//*[@class='page-band']")
+                self.assertEqual(row.get("data-align"), expected)
+                self.assertEqual([lane[0][0].get("id") for lane in row], ["p1-1", "p1-2"])
+                self.assertTrue(all(node.get("style") is None for node in row.iter()))
+
+    def test_adjacent_text_rows_follow_shared_left_edge_until_paragraph_boundary(self):
+        boxes = [(150, 20, 610, 34), (149, 40, 816, 54), (150, 60, 869, 74), (150, 80, 627, 94),
+                 (150, 112, 816, 130), (106, 134, 873, 148), (107, 153, 870, 167), (106, 171, 873, 185)]
+        blocks = [Block(id=f"p1-{i}", kind="text", text=f"Block {i}", sources=[SourceRef(page=1, bbox=box)])
+                  for i, box in enumerate(boxes, 1)]
+        page = Page(number=1, width=1000, height=700, rotation=0, blocks=blocks)
+        book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="en",
+                    rights="Original test fixture", pages=[page])
+        rows = ET.fromstring(page_xhtml(book, page)).findall(".//*[@class='page-band']")
+        self.assertEqual([row.get("data-align") for row in rows], ["left"] * 4 + ["center"] * 4)
+
     def test_column_intro_uses_source_geometry_before_top_aligning_columns(self):
         intro = "Choose from the local and international resource options below"
         rows = [
@@ -299,6 +331,89 @@ class CoreAcceptance(unittest.TestCase):
         page.structure = page_structure(page)
         reloaded = Page.model_validate_json(page.model_dump_json())
         self.assertEqual(page_xhtml(book, reloaded), page_xhtml(book, page))
+
+    def test_column_settings_recalculate_saved_page_rows(self):
+        boxes = [(40, 40, 200, 60), (260, 40, 430, 60), (40, 110, 200, 130), (260, 110, 430, 130)]
+        blocks = [Block(id=f"p1-{index}", kind="text", text=f"Block {index}",
+                        sources=[SourceRef(page=1, bbox=box)])
+                  for index, box in enumerate(boxes, 1)]
+        page = Page(number=1, width=500, height=700, rotation=0, blocks=blocks)
+        page.structure = page_structure(page)
+        self.assertEqual(page.structure.rows, [[["p1-1"], ["p1-2"]], [["p1-3"], ["p1-4"]]])
+
+        settings = LAYOUT.model_copy(update={"column_continuation_gap": .08})
+        structure = page_structure(page, settings)
+        self.assertEqual(structure.rows, [[["p1-1", "p1-3"], ["p1-2", "p1-4"]]])
+        self.assertEqual(structure.column_continuation_gap, settings.column_continuation_gap)
+
+        self.assertIs(page_structure(page), page.structure)
+
+    def test_same_row_and_column_gaps_update_legacy_page_groups(self):
+        blocks = [Block(id=f"p1-{index}", kind="text", text=f"Block {index}",
+                        sources=[SourceRef(page=1, bbox=box)])
+                  for index, box in enumerate([(10, 10, 40, 30), (41, 31, 72, 48)], 1)]
+        page = Page(number=1, width=100, height=100, rotation=0, blocks=blocks,
+                    structure={"rows": [[["p1-1"]], [["p1-2"]]], "column_continuation_gap": .045})
+        self.assertEqual(page_structure(page).rows, [[["p1-1"]], [["p1-2"]]])
+        row_layout = LAYOUT.model_copy(update={"row_overlap": -.02})
+        self.assertEqual(page_structure(page, row_layout).rows, [[["p1-1"], ["p1-2"]]])
+        full_layout = row_layout.model_copy(update={"column_overlap": -.02})
+        self.assertEqual(page_structure(page, full_layout).rows, [[["p1-1", "p1-2"]]])
+        self.assertEqual(page.structure.rows, [[["p1-1"]], [["p1-2"]]])
+
+    def test_alignment_priority_only_changes_rendering(self):
+        blocks = [Block(id=f"p1-{index}", kind="text", text=f"Block {index}",
+                        sources=[SourceRef(page=1, bbox=box)])
+                  for index, box in enumerate([(10, 10, 200, 30), (800, 10, 990, 30)], 1)]
+        page = Page(number=1, width=1000, height=700, rotation=0, blocks=blocks)
+        book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="en",
+                    rights="Original test fixture", pages=[page])
+        page.structure = page_structure(page)
+
+        for priority, expected in [("space_between_first", "space-between"), ("wide_row_first", "left"),
+                                   ("margins_only", "center")]:
+            with self.subTest(priority=priority):
+                layout = LAYOUT.model_copy(update={"alignment_priority": priority})
+                row = ET.fromstring(page_xhtml(book, page, layout=layout)).find(".//*[@class='page-band']")
+                self.assertEqual(row.get("data-align"), expected)
+                self.assertIs(page_structure(page, layout), page.structure)
+
+    def test_indent_modes_and_body_style_use_same_existing_book(self):
+        texts = ["Source paragraph", "Plain paragraph", "Heading", "Publisher caption", "Hand styled", "• List item"]
+        blocks = [Block(id=f"p1-{index}", kind="heading" if index == 3 else "text", text=text,
+                        sources=[SourceRef(page=1, bbox=(20, index * 30, 200, index * 30 + 10))])
+                  for index, text in enumerate(texts, 1)]
+        blocks[0].first_line_indent = 1.4
+        blocks[4].style = "text-indent:3em"
+        caption = Proposal(engine="mineru", version="test", kind="captions", source=blocks[3].sources[0])
+        page = Page(number=1, width=500, height=700, rotation=0, blocks=blocks, proposals=[caption])
+        book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="en",
+                    rights="Original test fixture", pages=[page])
+        for mode, expected in [("source", ["text-indent:1.4em", None]), ("none", [None, None]),
+                               ("fixed", ["text-indent:2.5em", "text-indent:2.5em"])]:
+            with self.subTest(mode=mode):
+                layout = LAYOUT.model_copy(update={"indent_mode": mode, "fixed_indent": 2.5})
+                nodes = ET.fromstring(page_xhtml(book, page, layout=layout)).findall(".//*[@class='flow-text']")
+                self.assertEqual([node.get("style") for node in nodes], expected + [None, None, "text-indent:3em", None])
+                self.assertEqual([node.text for node in nodes], texts)
+
+        style = epub_style(LAYOUT.model_copy(update={"body_font_family": "sans-serif", "body_font_size": 1.2,
+                                                     "body_line_height": 1.8, "table_layout": "auto"}))
+        self.assertIn("font-family: sans-serif; font-size: 1.2em; line-height: 1.8;", style)
+        self.assertIn("table-layout: auto;", style)
+
+    def test_native_order_settings_rebuild_with_distinct_revision(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, work = root / "source.pdf", root / "job"
+            fixture(source)
+            default = prepare(source, work, rights="Original test fixture")
+            layout = LAYOUT.model_copy(update={"native_column_gutter": .8})
+            reordered = prepare(source, work, rights="Original test fixture", layout=layout)
+            self.assertNotEqual(default.revision, reordered.revision)
+            self.assertEqual([block.text for block in default.pages[0].blocks], EXPECTED)
+            self.assertEqual([block.text for block in reordered.pages[0].blocks],
+                             [EXPECTED[index] for index in (0, 1, 3, 2, 4)])
 
     def test_page_layout_keeps_columns_captions_and_notes_at_different_page_sizes(self):
         def make_page(x_scale, y_scale):
@@ -395,7 +510,7 @@ class CoreAcceptance(unittest.TestCase):
             changed = revise(work, book.revision, 1, page_source=xhtml.replace("A &amp; B", "B &amp; C"))
             self.assertEqual(changed.pages[0].blocks[1].text, "书　名  B & C")
 
-    def test_reflow_keeps_the_shared_left_edge_of_contact_lines(self):
+    def test_reflow_preserves_manual_alignment_with_no_coordinate_styles(self):
         rows = [
             ((15, 10, 56, 11), "Email address"),
             ((15, 12, 74.9, 13), "Telephone and fax"),
@@ -411,8 +526,8 @@ class CoreAcceptance(unittest.TestCase):
 
         dom = ET.fromstring(page_xhtml(book, page))
         lanes = dom.findall(".//*[@class='page-lane']")
-        self.assertEqual([lane.get("style").split(";")[0] for lane in lanes[:3]],
-                         ["margin-left:15.000000%", "margin-left:15.000000%", "margin-left:15.200000%"])
+        self.assertEqual(len(lanes), len(blocks))
+        self.assertTrue(all(lane.get("style") is None for lane in lanes))
         page.blocks[1].style = "text-align:right"
         self.assertEqual(ET.fromstring(page_xhtml(book, page)).find(".//*[@id='p1-2']").get("style"),
                          "text-align:right")

@@ -103,6 +103,9 @@ class OmittedRegion(BaseModel):
 class PageStructure(BaseModel):
     # Rows contain left-to-right lanes, each with its blocks in reading order.
     rows: list[list[list[BlockId]]] | None = None
+    row_overlap: Annotated[float, Field(ge=-1, le=1)] | None = None
+    column_overlap: Annotated[float, Field(ge=-1, le=1)] | None = None
+    column_continuation_gap: Annotated[float, Field(ge=0, le=1)] | None = None
     note_groups: list[list[BlockId]] = Field(default_factory=list)
 
 

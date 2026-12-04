@@ -10,6 +10,7 @@ from time import sleep, time
 from uuid import uuid4
 
 from celery import Celery
+from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import worker_process_init
 import pymupdf as pdf
 from sqlalchemy import or_, select
@@ -17,18 +18,22 @@ from sqlalchemy import or_, select
 from bookforge.adapters import ENGINES, read_document
 from bookforge.convert import export, prepare, revise, undo_change
 from bookforge.extract import digest_file
+from bookforge.layout_settings import LayoutSettings
 
-from .storage import BROKER, DATA, ENGINE, EPUBCHECK, Job, Session, file_lock, worker_lock
+from .storage import (BROKER, DATA, ENGINE, EPUBCHECK, Job, Session, file_lock, read_layout_settings,
+                      read_system_settings, worker_lock)
+from .system_settings import MAX_JOB_TIMEOUT_SECONDS, SYSTEM, SystemSettings
 
 LOGGER = logging.getLogger(__name__)
 ADVANCED_MODEL = "MinerU2.5-Pro-2605-1.2B-GGUF"
-SCAN_TIME_LIMIT = 4 * 3600
+JOB_TIMEOUT_GRACE_SECONDS = 15
 GPU_SCAN_QUEUE = "bookforge.gpu"
 QUEUE = Celery("bookforge", broker=BROKER)
 QUEUE.conf.update(task_acks_late=True, task_reject_on_worker_lost=True, task_ignore_result=True,
                   worker_prefetch_multiplier=1, broker_connection_retry_on_startup=True,
-                  broker_transport_options={"visibility_timeout": SCAN_TIME_LIMIT + 60},
-                  task_time_limit=1800, task_default_queue="bookforge",
+                  broker_transport_options={"visibility_timeout": MAX_JOB_TIMEOUT_SECONDS + JOB_TIMEOUT_GRACE_SECONDS + 60},
+                  task_time_limit=SYSTEM.job_timeout_seconds + JOB_TIMEOUT_GRACE_SECONDS,
+                  task_soft_time_limit=SYSTEM.job_timeout_seconds, task_default_queue="bookforge",
                   task_serializer="json", accept_content=["json"])
 
 
@@ -40,6 +45,10 @@ def clean_inherited_connections(**kwargs):
 def schedule(job, action, payload):
     payload = {**{key: value for key, value in (job.payload or {}).items()
                   if key in ("scan_mode", "page_ranges")}, **payload}
+    if "layout" not in payload:
+        payload["layout"] = read_layout_settings().model_dump()
+    if "system" not in payload:
+        payload["system"] = read_system_settings().model_dump()
     job.operation = str(uuid4())
     job.status = "queued"
     job.pending = True
@@ -57,16 +66,25 @@ def scan_mode(job):
     return job.payload.get("scan_mode", "basic")
 
 
-def scan_batch_size(mode):
-    return 16 if mode == "advanced" else 48
+def job_system_settings(job):
+    values = (job.payload or {}).get("system")
+    return SystemSettings.model_validate(values) if values is not None else SYSTEM
+
+
+def _task_time_limits(seconds):
+    return {"soft_time_limit": seconds, "time_limit": seconds + JOB_TIMEOUT_GRACE_SECONDS}
+
+
+def scan_batch_size(mode, settings=SYSTEM):
+    return settings.advanced_batch_pages if mode == "advanced" else settings.basic_batch_pages
 
 
 def scan_checkpoints(directory, *, mode, ocr):
     return directory / f"{mode}-{'ocr' if ocr else 'mineru'}-batches"
 
 
-def scan_ranges(mode, count, page_ranges=None):
-    size = scan_batch_size(mode)
+def scan_ranges(mode, count, page_ranges=None, *, settings=SYSTEM):
+    size = scan_batch_size(mode, settings)
     return [(first, min(end, first + size - 1)) for start, end in (page_ranges or [(1, count)])
             for first in range(start, end + 1, size)]
 
@@ -86,10 +104,11 @@ def dispatch():
                     job.status = "queued"
                     job.pending = True
             try:
+                settings = job_system_settings(job)
+                advanced = automatic_scan(job) and scan_mode(job) == "advanced"
+                timeout = settings.advanced_job_timeout_seconds if advanced else settings.job_timeout_seconds
                 run_job.apply_async((job.id, job.operation), task_id=job.operation,
-                                    retry=False, ignore_result=True,
-                                    time_limit=SCAN_TIME_LIMIT
-                                    if automatic_scan(job) and scan_mode(job) == "advanced" else 1800)
+                                    retry=False, ignore_result=True, **_task_time_limits(timeout))
             except Exception:
                 job.pending = True
                 LOGGER.warning("BookForge broker unavailable", exc_info=True)
@@ -98,7 +117,8 @@ def dispatch():
             job.updated_at = time()
 
 
-def _run_mineru(directory, staging, pages, *, tier, ocr=False, log_name="mineru.log"):
+def _run_mineru(directory, staging, pages, *, tier, ocr=False, log_name="mineru.log",
+                timeout=SYSTEM.ocr_batch_timeout_seconds):
     command = os.environ.get("BOOKFORGE_MINERU_BIN")
     if not command:
         raise ValueError("本机 MinerU 未配置")
@@ -116,15 +136,18 @@ def _run_mineru(directory, staging, pages, *, tier, ocr=False, log_name="mineru.
         environment.update(MINERU_MODEL_ONNX_DEVICE="gpu", MINERU_MODEL_VLM_ENGINE="llama-cpp",
                            MINERU_LLAMA_CPP_BACKEND="vulkan", XDG_RUNTIME_DIR=str(staging.parent))
     with (directory / log_name).open("wb") as stream:
-        subprocess.run(args, check=True, timeout=1200, stdout=stream, stderr=subprocess.STDOUT,
-                       env=environment)
+        try:
+            subprocess.run(args, check=True, timeout=timeout, stdout=stream, stderr=subprocess.STDOUT,
+                           env=environment)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError(f"OCR 第 {pages} 页批次超过 {timeout} 秒。") from error
 
 
-def _scan_plan(directory, mode, ocr, source_sha256, page_ranges=None):
+def _scan_plan(directory, mode, ocr, source_sha256, page_ranges=None, *, settings=SYSTEM):
     checkpoints = scan_checkpoints(directory, mode=mode, ocr=ocr)
     checkpoints.mkdir(exist_ok=True)
     with pdf.open(directory / "input.pdf") as document:
-        ranges = scan_ranges(mode, document.page_count, page_ranges)
+        ranges = scan_ranges(mode, document.page_count, page_ranges, settings=settings)
     provenance = {"tier": mode, "device": "gpu" if mode == "advanced" else "cpu",
                   "ocr": ocr, "source_sha256": source_sha256}
     return checkpoints, ranges, provenance
@@ -141,7 +164,7 @@ def _read_batch(checkpoint, first, last, provenance):
     return None
 
 
-def _scan_batch(checkpoints, first, last, provenance, operation):
+def _scan_batch(checkpoints, first, last, provenance, operation, *, settings=SYSTEM):
     span = f"{first}-{last}"
     checkpoint = checkpoints / f"{span}.json"
     if _read_batch(checkpoint, first, last, provenance) is not None:
@@ -162,7 +185,7 @@ def _scan_batch(checkpoints, first, last, provenance, operation):
             try:
                 archive = staging / "model.zip"
                 _run_mineru(checkpoints.parent, archive, span, tier=provenance["tier"], ocr=provenance["ocr"],
-                            log_name=f"{checkpoints.name}/{span}.log")
+                            log_name=f"{checkpoints.name}/{span}.log", timeout=settings.ocr_batch_timeout_seconds)
                 payload = read_document(archive, "mineru")
                 if [page["page_idx"] for page in payload["pages"]] != list(range(first - 1, last)):
                     raise ValueError(f"OCR 页码不完整：{span}")
@@ -175,13 +198,13 @@ def _scan_batch(checkpoints, first, last, provenance, operation):
         return True
 
 
-def _fill_scan(checkpoints, ranges, provenance, operation, *, should_continue=None):
+def _fill_scan(checkpoints, ranges, provenance, operation, *, settings=SYSTEM, should_continue=None):
     while ranges:
         waiting = []
         for first, last in ranges:
             if should_continue and not should_continue():
                 return
-            if not _scan_batch(checkpoints, first, last, provenance, operation):
+            if not _scan_batch(checkpoints, first, last, provenance, operation, settings=settings):
                 waiting.append((first, last))
         ranges = waiting
         if ranges:
@@ -203,12 +226,14 @@ def help_scan(identifier, operation):
     with file_lock(directory / ".gpu-assist.lock", blocking=False, shared=True) as acquired:
         if not acquired or (job := current_scan()) is None:
             return
-        plan = _scan_plan(directory, "advanced", job.parser == "ocr", job.source_sha256, job.page_ranges)
-        _fill_scan(*plan, operation, should_continue=current_scan)
+        settings = job_system_settings(job)
+        plan = _scan_plan(directory, "advanced", job.parser == "ocr", job.source_sha256, job.page_ranges,
+                          settings=settings)
+        _fill_scan(*plan, operation, settings=settings, should_continue=current_scan)
 
 
-def _scan_sidecar(directory, *, mode, ocr, source_sha256, operation=None, page_ranges=None):
-    checkpoints, ranges, provenance = _scan_plan(directory, mode, ocr, source_sha256, page_ranges)
+def _scan_sidecar(directory, *, mode, ocr, source_sha256, operation=None, page_ranges=None, settings=SYSTEM):
+    checkpoints, ranges, provenance = _scan_plan(directory, mode, ocr, source_sha256, page_ranges, settings=settings)
     target = directory / f"{checkpoints.name.removesuffix('-batches')}.json"
     if mode == "advanced" and operation:
         helpers = int(os.getenv("BOOKFORGE_SCAN_HELPERS", "0"))
@@ -216,11 +241,12 @@ def _scan_sidecar(directory, *, mode, ocr, source_sha256, operation=None, page_r
         for _ in range(min(helpers, max(0, remaining - 1))):
             try:
                 help_scan.apply_async((directory.name, operation), queue=GPU_SCAN_QUEUE,
-                                      time_limit=SCAN_TIME_LIMIT, retry=False, ignore_result=True)
+                                      retry=False, ignore_result=True,
+                                      **_task_time_limits(settings.advanced_job_timeout_seconds))
             except Exception:
                 LOGGER.warning("Could not dispatch another GPU for %s", directory.name, exc_info=True)
                 break
-    _fill_scan(checkpoints, ranges, provenance, operation)
+    _fill_scan(checkpoints, ranges, provenance, operation, settings=settings)
     pages = []
     metadata = {}
     for first, last in ranges:
@@ -238,13 +264,15 @@ def _scan_sidecar(directory, *, mode, ocr, source_sha256, operation=None, page_r
 
 def _perform(job):
     directory = job.directory
+    layout = (LayoutSettings.model_validate(job.payload["layout"])
+              if "layout" in job.payload else read_layout_settings())
     if job.action == "prepare":
         if digest_file(directory / "input.pdf") != job.source_sha256:
             raise ValueError("原始 PDF 校验失败")
         if automatic_scan(job):
             adapters = [("mineru", _scan_sidecar(directory, mode=scan_mode(job), ocr=job.parser == "ocr",
                                                 source_sha256=job.source_sha256, operation=job.operation,
-                                                page_ranges=job.page_ranges))]
+                                                page_ranges=job.page_ranges, settings=job_system_settings(job)))]
         elif job.has_sidecar and job.parser in ENGINES:
             extension = job.payload["sidecar_extension"]
             adapters = [(job.parser, directory / f"parser{extension}")]
@@ -252,7 +280,7 @@ def _perform(job):
             raise ValueError("此项目的解析方式不可用，请重新进行 OCR 或上传解析结果。")
         book = prepare(directory / "input.pdf", directory, rights=job.rights, language=job.language,
                        title=job.title, adapters=adapters, prefer_ocr=job.parser == "ocr", preserve_table_images=True,
-                       page_ranges=job.page_ranges)
+                       page_ranges=job.page_ranges, layout=layout)
         return {"revision": book.revision, "pages": len(book.pages), "export_key": None, "status": "review"}
     if job.action == "review":
         book = revise(directory, job.payload["revision"], job.payload["page"],
@@ -260,14 +288,14 @@ def _perform(job):
                       text_edit=job.payload.get("text_edit"), source_crops=job.payload.get("source_crops"),
                       excluded=job.payload.get("excluded"), page_source=job.payload.get("page_source"),
                       note_action=job.payload.get("note_action"), line_delete=job.payload.get("line_delete"),
-                      manual=True)
+                      manual=True, layout=layout)
         return {"revision": book.revision, "export_key": None, "status": "review"}
     if job.action == "undo":
-        book = undo_change(directory, job.payload["revision"], job.payload["page"], job.payload["change"])
+        book = undo_change(directory, job.payload["revision"], job.payload["page"], job.payload["change"], layout=layout)
         return {"revision": book.revision, "export_key": None, "status": "review"}
     if job.action != "export":
         raise ValueError("此作业操作已不可用")
-    result = export(directory, job.payload["revision"], EPUBCHECK, kindle=job.payload["kindle"])
+    result = export(directory, job.payload["revision"], EPUBCHECK, kindle=job.payload["kindle"], layout=layout)
     return {"export_key": result.name, "status": "ready"}
 
 
@@ -288,7 +316,10 @@ def run_job(identifier, operation):
             outcome = _perform(job)
         except Exception as error:
             LOGGER.exception("BookForge task error for %s", identifier)
-            explain = str(error) if isinstance(error, ValueError) else "处理失败，请查看作业日志后重试。"
+            if isinstance(error, SoftTimeLimitExceeded):
+                explain = "作业运行超过任务超时设置，请查看作业日志后重试。"
+            else:
+                explain = str(error) if isinstance(error, ValueError) else "处理失败，请查看作业日志后重试。"
             failure = directory / f"{operation}.log"
             failure.write_text(f"{type(error).__name__}: {error}\n", encoding="utf-8")
             outcome = {"status": "failed", "error": explain[:400]}

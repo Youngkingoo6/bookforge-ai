@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Lock
 from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -19,6 +20,21 @@ else:
 
 @unittest.skipIf(worker is None, "Workbench dependencies required")
 class ParallelScanTests(unittest.TestCase):
+    def test_scheduled_job_keeps_its_scan_parameters_after_settings_change(self):
+        initial = worker.SystemSettings(basic_batch_pages=3, advanced_batch_pages=2, ocr_batch_timeout_seconds=7,
+                                        job_timeout_seconds=40, advanced_job_timeout_seconds=80)
+        job = SimpleNamespace(payload=None)
+        with patch.object(worker, "read_system_settings", return_value=initial):
+            worker.schedule(job, "prepare", {"scan_mode": "advanced", "page_ranges": [[2, 7]]})
+        with patch.object(worker, "read_system_settings", return_value=worker.SYSTEM):
+            settings = worker.job_system_settings(job)
+            self.assertEqual(worker.scan_ranges("advanced", 8, job.payload["page_ranges"], settings=settings),
+                             [(2, 3), (4, 5), (6, 7)])
+            self.assertEqual(worker.scan_ranges("basic", 8, settings=settings), [(1, 3), (4, 6), (7, 8)])
+            self.assertEqual(settings.ocr_batch_timeout_seconds, 7)
+            self.assertEqual(worker._task_time_limits(settings.advanced_job_timeout_seconds)["soft_time_limit"], 80)
+        self.assertEqual(worker.job_system_settings(SimpleNamespace(payload={})), worker.SYSTEM)
+
     def test_selected_batches_skip_other_pages_and_resume_in_source_order(self):
         with TemporaryDirectory() as temporary:
             directory = Path(temporary)

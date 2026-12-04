@@ -8,6 +8,7 @@ import re
 
 import pymupdf as pdf
 
+from . import layout_settings as settings
 from .adapters import import_proposals
 from .geometry import SOURCE_CROP_PADDING, article_icon_matches, article_label
 from .ir import Asset, Block, Book, OmittedRegion, OutlineEntry, Page, SourceRef
@@ -75,12 +76,12 @@ def _overlap(a, b):
     return common.width > 0.75 and common.height > 0.75
 
 
-def _reading_order(parts, width, height):
+def _reading_order(parts, width, height, layout):
     """Use top-down order in a column and left-to-right order across clear columns."""
     by_y = sorted(parts, key=lambda part: (part[0].y0, part[0].x0))
     native = [rect for rect, block in by_y if block["kind"] == "text"]
-    vertical_overlap = .0043 * height
-    gutter = .016 * width
+    vertical_overlap = layout.native_row_overlap * height
+    gutter = layout.native_column_gutter * width
     pairs = [(left, right) for index, a in enumerate(native) for b in native[index + 1:]
              if min(a.y1, b.y1) - max(a.y0, b.y0) > vertical_overlap
              for left, right in [sorted((a, b), key=lambda rect: rect.x0)] if right.x0 - left.x1 > gutter]
@@ -216,14 +217,14 @@ def _scan_indent(raster, bounds, page):
     run = []
     for y in range(max(0, y0), min(raster.height, y1)):
         row = samples[y * raster.stride + x0:y * raster.stride + min(x1, raster.width)]
-        ink = [i for i, value in enumerate(row) if value < 113]
-        if len(ink) >= 3:
+        ink = [i for i, value in enumerate(row) if value < settings.SCAN_INDENT_INK_THRESHOLD]
+        if len(ink) >= settings.SCAN_INDENT_MIN_INK_PIXELS:
             run.append((y, ink[0]))
         elif run:
-            if len(run) >= 3:
+            if len(run) >= settings.SCAN_INDENT_MIN_RUN_HEIGHT:
                 starts.append((run[0][0], run[-1][0], median(x for _, x in run)))
             run = []
-    if len(run) >= 3:
+    if len(run) >= settings.SCAN_INDENT_MIN_RUN_HEIGHT:
         starts.append((run[0][0], run[-1][0], median(x for _, x in run)))
     if len(starts) < 2:
         return None
@@ -231,8 +232,9 @@ def _scan_indent(raster, bounds, page):
     typical_height = median(bottom - top + 1 for top, bottom, _ in starts)
     rest = [start for _, _, start in starts[1:]]
     delta = first[2] - median(rest)
-    if typical_height >= 5 and typical_height * .45 <= delta <= typical_height * 3.1:
-        return round(delta / typical_height * .86, 1)
+    if (typical_height >= settings.SCAN_INDENT_MIN_LINE_HEIGHT
+            and typical_height * settings.SCAN_INDENT_MIN_SHIFT <= delta <= typical_height * settings.SCAN_INDENT_MAX_SHIFT):
+        return round(delta / typical_height * settings.SCAN_INDENT_EM_FACTOR, 1)
     return None
 
 
@@ -304,9 +306,10 @@ def _scan_blocks(page, assets, proposals, omissions):
                 heading = proposal.kind in {"doc_title", "paragraph_title"}
                 block = {"kind": "heading" if heading else "text", "sources": [_source(page, rect)],
                          "text": value, "reason": "ocr_transcription_review"}
-                if proposal.kind == "text" and rect.width > page.rect.width * .28 and rect.height >= 25:
+                if (proposal.kind == "text" and rect.width > page.rect.width * settings.SCAN_INDENT_MIN_WIDTH
+                        and rect.height >= settings.SCAN_INDENT_MIN_HEIGHT):
                     if raster is None:
-                        raster = page.get_pixmap(dpi=102, colorspace=pdf.csGRAY, alpha=False)
+                        raster = page.get_pixmap(dpi=settings.SCAN_INDENT_DPI, colorspace=pdf.csGRAY, alpha=False)
                     block["first_line_indent"] = _scan_indent(raster, rect, page)
                 blocks.append(block)
                 continue
@@ -335,7 +338,7 @@ def _illustrated_cover(page):
     return coloured * 4 >= len(sample) // 3
 
 
-def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=False):
+def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=False, layout=settings.LAYOUT):
     if page.rotation or page.first_annot or page.first_widget:
         return _fallback(page, assets, "page_has_rotation_annotations_or_widgets")
     texts = _native_text(page)
@@ -381,7 +384,7 @@ def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=Fal
             parts.append((rect, {"kind": "vector", "sources": [asset.source], "asset": asset}))
     if any(_overlap(a, b) for i, (a, _) in enumerate(parts) for b, _ in parts[i + 1:]):
         return _fallback(page, assets, "native_blocks_overlap")
-    ordered = _reading_order(parts, page.rect.width, page.rect.height)
+    ordered = _reading_order(parts, page.rect.width, page.rect.height, layout)
     if not ordered:
         return _fallback(page, assets, "reading_order_is_uncertain")
     grouped = []
@@ -390,7 +393,7 @@ def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=Fal
     for rect, block in ordered:
         group = block.pop("group", None)
         if (group is not None and group == previous_group and previous_rect is not None
-                and rect.y0 > previous_rect.y0 + .003 * page.rect.height
+                and rect.y0 > previous_rect.y0 + layout.native_paragraph_line_offset * page.rect.height
                 and min(rect.x1, previous_rect.x1) > max(rect.x0, previous_rect.x0)):
             grouped[-1]["sources"].extend(block["sources"])
             grouped[-1]["text"] += "\n" + block["text"]
@@ -414,7 +417,7 @@ def inspect_pdf(document):
 
 
 def build_book(path, assets, *, revision, source_hash, title, default_title, language, rights, candidates,
-               prefer_ocr=False, preserve_table_images=False, page_ranges=None):
+               prefer_ocr=False, preserve_table_images=False, page_ranges=None, layout=settings.LAYOUT):
     with pdf.open(path) as document:
         inspect_pdf(document)
         count = document.page_count
@@ -456,7 +459,7 @@ def build_book(path, assets, *, revision, source_hash, title, default_title, lan
                           else _scan_blocks(page, assets, proposals[number], omissions))
             else:
                 blocks = _page_blocks(page, assets, proposals[number], headings[number],
-                                      preserve_table_images=preserve_table_images)
+                                      preserve_table_images=preserve_table_images, layout=layout)
                 if prefer_ocr and blocks[0].kind == "page" and proposals[number]:
                     blocks = _scan_blocks(page, assets, proposals[number], omissions)
             pages.append(Page(number=number, width=page.rect.width, height=page.rect.height,

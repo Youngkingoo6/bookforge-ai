@@ -23,21 +23,21 @@ from sqlalchemy import func, select, text
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from bookforge.convert import read_revision
-from bookforge.epub import STYLE as EPUB_STYLE, page_xhtml
+from bookforge.epub import epub_style, page_xhtml
 from bookforge.extract import digest_file, inspect_pdf
 from bookforge.ir import BlockId
+from bookforge.layout_settings import LAYOUT, LayoutSettings
 from bookforge.notes import margin_number_ids, note_groups
 from bookforge.review import describe_change, latest_manual_changes, review_chain
 
 from .progress import mineru_progress
-from .storage import DATA, EPUBCHECK, Job, Session, file_lock, initialize, worker_lock
-from .worker import (ADVANCED_MODEL, automatic_scan,
+from .request_limits import RequestBodyLimit
+from .storage import (DATA, EPUBCHECK, Job, Session, file_lock, initialize, read_layout_settings,
+                      read_system_settings, save_layout_settings, save_system_settings, worker_lock)
+from .system_settings import MIB, SYSTEM, SystemSettings
+from .worker import (ADVANCED_MODEL, automatic_scan, job_system_settings,
                      dispatch, scan_checkpoints, scan_mode, scan_ranges, schedule)
 
-MIB = 1024 * 1024
-PDF_UPLOAD_LIMIT = 1024 * MIB
-PARSER_UPLOAD_LIMIT = 128 * MIB
-REQUEST_UPLOAD_LIMIT = PDF_UPLOAD_LIMIT + PARSER_UPLOAD_LIMIT + 65536
 PDF_LOCK = Lock()
 LOGGER = logging.getLogger(__name__)
 REVISION = r"[0-9a-f]{64}"
@@ -97,6 +97,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="BookForge AI", lifespan=lifespan)
+app.add_middleware(RequestBodyLimit)
 app.add_middleware(TrustedHostMiddleware,
                    allowed_hosts=os.getenv("BOOKFORGE_HOSTS", "localhost,127.0.0.1,testserver").split(","))
 
@@ -109,10 +110,6 @@ async def local_browser_requests(request: Request, call_next):
             origin and urlsplit(origin).netloc != request.headers.get("host")
         ):
             return JSONResponse({"detail": "此操作需要从 BookForge 本地工作台发起。"}, 403)
-    if request.method == "POST":
-        length = request.headers.get("content-length")
-        if length and (not length.isdigit() or int(length) > REQUEST_UPLOAD_LIMIT):
-            return JSONResponse({"detail": "上传文件过大。"}, 413)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -188,7 +185,7 @@ def _processing_progress(job):
     if automatic_scan(job) and job.pages:
         mode = scan_mode(job)
         checkpoints = scan_checkpoints(job.directory, mode=mode, ocr=job.parser == "ocr")
-        spans = scan_ranges(mode, job.pages, job.page_ranges)
+        spans = scan_ranges(mode, job.pages, job.page_ranges, settings=job_system_settings(job))
         pending = [(first, last) for first, last in spans
                    if not (checkpoints / f"{first}-{last}.json").is_file()]
         total = sum(last - first + 1 for first, last in spans)
@@ -277,6 +274,30 @@ def health():
     return {"status": "ok", "mineru_local": _basic_available(), "mineru_advanced_local": _advanced_available()}
 
 
+@app.get("/api/layout-settings")
+def layout_settings():
+    return {"values": read_layout_settings(), "defaults": LAYOUT,
+            "fields": LayoutSettings.model_json_schema()["properties"]}
+
+
+@app.post("/api/layout-settings")
+def update_layout_settings(layout: LayoutSettings):
+    save_layout_settings(layout)
+    return {"values": layout}
+
+
+@app.get("/api/system-settings")
+def system_settings():
+    return {"values": read_system_settings(), "defaults": SYSTEM,
+            "fields": SystemSettings.model_json_schema()["properties"]}
+
+
+@app.post("/api/system-settings")
+def update_system_settings(settings: SystemSettings):
+    save_system_settings(settings)
+    return {"values": settings}
+
+
 @app.get("/api/jobs")
 def jobs(limit: int = 100, q: str = Query(default="", max_length=300),
          status: Literal["queued", "running", "review", "ready", "failed"] | None = None,
@@ -301,11 +322,12 @@ def jobs(limit: int = 100, q: str = Query(default="", max_length=300),
 
 
 @app.post("/api/jobs", status_code=202)
-def create_job(pdf_file: UploadFile, rights: str | None = Form(default=None, min_length=1, max_length=500),
+def create_job(request: Request, pdf_file: UploadFile, rights: str | None = Form(default=None, min_length=1, max_length=500),
                title: str = Form(default="", max_length=300), language: str = Form(default="en"),
                parser: Literal["mineru", "marker", "paddleocr", "ocr"] = Form(default="ocr"),
                parser_file: UploadFile | None = None, mode: ScanMode | None = Form(default=None),
                page_range: str | None = Form(default=None, max_length=200)):
+    settings = request.state.system_settings
     if rights is not None and (not rights.strip() or any(ord(char) < 32 for char in rights)):
         raise HTTPException(422, "内容使用说明格式无效")
     if len(language) > 64 or not re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", language):
@@ -324,7 +346,7 @@ def create_job(pdf_file: UploadFile, rights: str | None = Form(default=None, min
     directory.mkdir()
     try:
         path = directory / "input.pdf"
-        _save_upload(pdf_file, path, limit=PDF_UPLOAD_LIMIT, label="PDF 文件")
+        _save_upload(pdf_file, path, limit=settings.pdf_upload_mib * MIB, label="PDF 文件")
         try:
             with PDF_LOCK, pdf.open(path) as document:
                 inspect_pdf(document)
@@ -334,7 +356,7 @@ def create_job(pdf_file: UploadFile, rights: str | None = Form(default=None, min
         page_ranges = _parse_page_ranges(page_range, pages)
         if parser_file:
             _save_upload(parser_file, directory / f"parser{extension}",
-                         limit=PARSER_UPLOAD_LIMIT, label="模型结果文件")
+                         limit=settings.parser_upload_mib * MIB, label="模型结果文件")
         job = Job(id=identifier, title=title.strip() or Path(pdf_file.filename or "Document.pdf").stem[:300],
                   rights=rights.strip() if rights is not None else "",
                   language=language, parser=parser, has_sidecar=bool(parser_file),
@@ -468,7 +490,9 @@ def epub_source(identifier: UUID, number: int):
     book, _ = _current_book(job)
     if not 1 <= number <= len(book.pages):
         raise HTTPException(404, "页面不存在")
-    return {"revision": book.revision, "xhtml": page_xhtml(book, book.pages[number - 1]), "css": EPUB_STYLE}
+    layout = read_layout_settings()
+    return {"revision": book.revision, "xhtml": page_xhtml(book, book.pages[number - 1], layout=layout),
+            "css": epub_style(layout)}
 
 
 @app.get("/api/jobs/{identifier}/assets/{name}")
@@ -492,7 +516,7 @@ class ExportRequest(BaseModel):
 
 class TextCorrection(BaseModel):
     block: BlockId
-    text: str = Field(min_length=1, max_length=30000)
+    text: str = Field(min_length=1)
 
 
 class LineDeletion(BaseModel):
@@ -550,11 +574,14 @@ def _queue_review_action(identifier, action, payload):
 
 
 @app.post("/api/jobs/{identifier}/review", status_code=202)
-def review(identifier: UUID, body: ReviewRequest):
+def review(request: Request, identifier: UUID, body: ReviewRequest):
     if sum((body.order is not None, body.use_source_image, body.text_edit is not None, bool(body.source_crops),
             body.excluded is not None, body.page_source is not None, body.note_action is not None,
             body.line_delete is not None)) != 1:
         raise HTTPException(422, "请选择一种复核操作")
+    limit = request.state.system_settings.text_correction_chars
+    if body.text_edit is not None and len(body.text_edit.text) > limit:
+        raise HTTPException(422, f"文字不能超过 {limit} 个字符。")
     return _queue_review_action(identifier, "review", body.model_dump())
 
 
@@ -569,12 +596,12 @@ def publish(identifier: UUID, body: ExportRequest):
 
 
 @app.post("/api/jobs/{identifier}/retry", status_code=202)
-def retry(identifier: UUID):
+def retry(request: Request, identifier: UUID):
     with Session.begin() as session:
         job = _job(session, identifier, lock=True)
         if job.status != "failed":
             raise HTTPException(409, "仅失败的步骤支持手动重试")
-        schedule(job, job.action, job.payload)
+        schedule(job, job.action, {**job.payload, "system": request.state.system_settings.model_dump()})
     return _view(job)
 
 

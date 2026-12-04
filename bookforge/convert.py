@@ -19,12 +19,13 @@ from .adapters import ENGINES, read_document
 from .epub import page_xhtml, write_epub
 from .extract import ALLOWED_TEXT, _fallback, _image, build_book, digest_file, inspect_pdf, scan_text, uniform_region
 from .ir import Block, Book, OmittedRegion, OutlineEntry, SourceRef
+from .layout_settings import LAYOUT
 from .notes import classify_margin_notes, edit_note, margin_number_ids
 from .review import delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "20"
-EXPORTER_VERSION = "26"
+EXTRACTOR_VERSION = "21"
+EXPORTER_VERSION = "34"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
     "font-weight": r"normal|bold|[1-9]00",
@@ -53,9 +54,9 @@ def _json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _write_bookir(directory, book):
+def _write_bookir(directory, book, layout):
     for page in book.pages:
-        page.structure = page_structure(page)
+        page.structure = page_structure(page, layout)
     _json(directory / "bookir.json", book.model_dump(mode="json"))
 
 
@@ -104,7 +105,7 @@ def _replace_directory(staging, target):
 
 
 def prepare(source, workspace, *, rights, language="en", title=None, adapters=(), prefer_ocr=False,
-            preserve_table_images=False, page_ranges=None):
+            preserve_table_images=False, page_ranges=None, layout=LAYOUT):
     source, workspace = Path(source), Path(workspace)
     if rights and (not rights.strip() or any(ord(char) < 32 for char in rights)):
         raise ValueError("Invalid rights metadata")
@@ -117,7 +118,8 @@ def prepare(source, workspace, *, rights, language="en", title=None, adapters=()
     fingerprints = [(engine, digest_file(path)) for engine, path in sidecars]
     label = title or source.stem
     selection = (page_ranges,) if page_ranges else ()
-    revision = _key("extract", EXTRACTOR_VERSION, pdf.pymupdf_version, source_hash,
+    revision = _key("extract", EXTRACTOR_VERSION, layout.grouping_values(), layout.native_order_values(),
+                    pdf.pymupdf_version, source_hash,
                     title, label, language, rights, fingerprints, prefer_ocr, preserve_table_images, *selection)
     with _lock(workspace):
         stored = workspace / "source.pdf"
@@ -150,7 +152,7 @@ def prepare(source, workspace, *, rights, language="en", title=None, adapters=()
             book = build_book(stored, assets, revision=revision, source_hash=source_hash,
                               title=title, default_title=label, language=language, rights=rights,
                               candidates=candidates, prefer_ocr=prefer_ocr, preserve_table_images=preserve_table_images,
-                              page_ranges=page_ranges)
+                              page_ranges=page_ranges, layout=layout)
             if prefer_ocr:
                 with pdf.open(stored) as original:
                     for page in book.pages:
@@ -162,7 +164,7 @@ def prepare(source, workspace, *, rights, language="en", title=None, adapters=()
             for asset in assets.iterdir():
                 if asset.name not in keep:
                     asset.unlink()
-            _write_bookir(directory, book)
+            _write_bookir(directory, book, layout)
             _json(directory / "quality.json", _report(book))
             _replace_directory(directory, revisions / revision)
         return book
@@ -276,11 +278,11 @@ def _editable_structure(element, block_ids):
             [(_editable_structure(child, block_ids), (child.tail or "").strip()) for child in element])
 
 
-def _apply_page_source(book, page, source):
+def _apply_page_source(book, page, source, layout):
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", source, re.I):
         raise ValueError("源码不支持外部文档或实体")
     try:
-        original, edited = (XML.fromstring(value) for value in (page_xhtml(book, page), source))
+        original, edited = (XML.fromstring(value) for value in (page_xhtml(book, page, layout=layout), source))
     except XML.ParseError as error:
         raise ValueError(f"XHTML 语法错误：{error}") from error
     before_head, before_body = list(original)
@@ -352,7 +354,7 @@ def _apply_block_edits(book, page, edits):
 
 def revise(workspace, parent, page_number, *, order=None, use_source_image=False, text_edit=None,
            source_crops=None, excluded=None, page_source=None, block_edits=None, note_action=None,
-           line_delete=None, manual=False):
+           line_delete=None, manual=False, layout=LAYOUT):
     """Commit an explicit review operation against an immutable source revision."""
     if sum((order is not None, use_source_image, text_edit is not None, bool(source_crops),
             excluded is not None, page_source is not None, block_edits is not None, note_action is not None,
@@ -368,7 +370,9 @@ def revise(workspace, parent, page_number, *, order=None, use_source_image=False
         edit = ["note-action", note_action]
     if line_delete is not None:
         edit = ["line-delete", line_delete]
-    revision = _key("review", EXTRACTOR_VERSION, parent, page_number, order, use_source_image, manual, *edit)
+    layout_values = layout.model_dump() if page_source is not None else layout.grouping_values()
+    revision = _key("review", EXTRACTOR_VERSION, layout_values, parent,
+                    page_number, order, use_source_image, manual, *edit)
     with _lock(workspace):
         book, parent_assets = read_revision(workspace, parent)
         if not 1 <= page_number <= len(book.pages):
@@ -418,7 +422,7 @@ def revise(workspace, parent, page_number, *, order=None, use_source_image=False
                     raise ValueError("电子书至少要保留一页")
                 page.excluded = excluded
             elif page_source is not None:
-                _apply_page_source(book, page, page_source)
+                _apply_page_source(book, page, page_source, layout)
             elif block_edits is not None:
                 _apply_block_edits(book, page, block_edits)
             elif note_action is not None:
@@ -437,7 +441,7 @@ def revise(workspace, parent, page_number, *, order=None, use_source_image=False
             for name in _assets(book):
                 if not (assets / name).exists():
                     os.link(parent_assets / name, assets / name)
-            _write_bookir(directory, book)
+            _write_bookir(directory, book, layout)
             _json(directory / "quality.json", _report(book))
             _json(directory / "review.json", {"parent": parent, "page": page_number, "order": order,
                                                "manual": manual,
@@ -550,13 +554,14 @@ def _refine_page(book, page, original, assets, confirmed, recover_regions):
                             or joins or confirmed.get("prefix"))}
 
 
-def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=True):
+def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=True, layout=LAYOUT):
     """Review every source page and commit one reversible, source-bound book revision."""
     workspace = Path(workspace)
     inputs = () if outline is None else (outline,)
     if not recover_regions:
         inputs += ("layout-only",)
-    revision = _key("conversion-standard", "2", EXTRACTOR_VERSION, parent, confirmed, *inputs)
+    revision = _key("conversion-standard", "2", EXTRACTOR_VERSION, layout.grouping_values(),
+                    parent, confirmed, *inputs)
     with _lock(workspace):
         try:
             return read_revision(workspace, revision)[0]
@@ -590,14 +595,14 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
                 book.outline = entries
             else:
                 outline_changed = False
-            if not changes and not outline_changed and all(page.structure is not None and page.structure.rows is not None for page in book.pages):
+            if not changes and not outline_changed and all(page_structure(page, layout) is page.structure for page in book.pages):
                 return book
             book.parent_revision, book.revision = parent, revision
             book = Book.model_validate(book.model_dump())
             for name in _assets(book):
                 if not (assets / name).exists():
                     os.link(parent_assets / name, assets / name)
-            _write_bookir(directory, book)
+            _write_bookir(directory, book, layout)
             _json(directory / "quality.json", {**_report(book), "standard_review": {
                 "pages_scanned": len(book.pages), "changes": changes, "outline_entries": len(book.outline),
             }})
@@ -606,9 +611,9 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
             return book
 
 
-def undo_change(workspace, parent, page_number, change):
+def undo_change(workspace, parent, page_number, change, *, layout=LAYOUT):
     workspace = Path(workspace)
-    revision = _key("undo-change", EXTRACTOR_VERSION, parent, page_number, change)
+    revision = _key("undo-change", EXTRACTOR_VERSION, layout.grouping_values(), parent, page_number, change)
     with _lock(workspace):
         book, parent_assets = read_revision(workspace, parent)
         if not 1 <= page_number <= len(book.pages):
@@ -649,18 +654,18 @@ def undo_change(workspace, parent, page_number, change):
                     if source is None or digest_file(source) != digest:
                         raise ValueError("修正记录的原图资源无法校验")
                 os.link(source, assets / name)
-            _write_bookir(directory, book)
+            _write_bookir(directory, book, layout)
             _json(directory / "quality.json", _report(book))
             _json(directory / "review.json", {"parent": parent, "page": page_number, "reverts": change})
             _replace_directory(directory, workspace / "revisions" / revision)
         return book
 
 
-def export(workspace, revision, epubcheck, *, kindle=False):
+def export(workspace, revision, epubcheck, *, kindle=False, layout=LAYOUT):
     workspace, epubcheck = Path(workspace), Path(epubcheck).resolve()
     validator = digest_file(epubcheck)
     calibre_version = subprocess.check_output(["ebook-convert", "--version"]).splitlines()[0].decode() if kindle else ""
-    key = _key("export", EXPORTER_VERSION, revision, validator, calibre_version, kindle)
+    key = _key("export", EXPORTER_VERSION, layout.model_dump(), revision, validator, calibre_version, kindle)
     with _lock(workspace):
         book, assets = read_revision(workspace, revision)
         root = workspace / "exports"
@@ -681,7 +686,7 @@ def export(workspace, revision, epubcheck, *, kindle=False):
         with TemporaryDirectory(dir=workspace) as tmp:
             staging = Path(tmp) / "export"
             staging.mkdir()
-            write_epub(book, assets, staging / "book.epub")
+            write_epub(book, assets, staging / "book.epub", layout=layout)
             try:
                 _run(["java", "-jar", str(epubcheck), "--failonwarnings", str(staging / "book.epub")],
                      staging / "epubcheck.txt", 180)

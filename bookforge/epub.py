@@ -7,19 +7,38 @@ import re
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from .extract import digest_file
-from .scan_layout import page_structure, relative_box
+from .layout_settings import LAYOUT
+from .list_markers import LIST_MARKER
+from .scan_layout import page_structure, relative_box, row_alignments
 
-STYLE = """body { font-family: serif; line-height: 1.45; margin: 0; }
-.page-band { display: flex; align-items: flex-start; }
-.page-lane { flex: none; min-width: 0; }
-.page-item { min-width: 0; box-sizing: border-box; overflow-wrap: anywhere; }
-.page-item > * { margin: 0; max-width: 100%; }
-.flow-text { white-space: pre-wrap; }
-h1.flow-text { font-size: 1.2em; line-height: 1.25; }
-figure img { display: block; width: 100%; height: auto; }
-table { border-collapse: collapse; width: 100%; table-layout: fixed; }
-td { border: 1px solid #777; padding: .3em; }
+
+def _em(value):
+    length = f"{value:g}"
+    return f'{length.removeprefix("0") if length.startswith("0.") else length}em'
+
+
+def epub_style(layout=LAYOUT):
+    body_size = f" font-size: {_em(layout.body_font_size)};" if layout.body_font_size != 1 else ""
+    return f"""body {{ font-family: {layout.body_font_family};{body_size} line-height: {layout.body_line_height:g}; margin: 0; }}
+.page-layout {{ padding: {round(layout.page_padding * 100, 8):g}%; }}
+.page-band {{ display: flex; align-items: center; justify-content: flex-start; gap: {_em(layout.column_gap)}; }}
+.page-band[data-align="center"] {{ justify-content: center; }}
+.page-band[data-align="right"] {{ justify-content: flex-end; }}
+.page-band[data-align="space-between"] {{ justify-content: space-between; }}
+.page-band + .page-band {{ margin-top: {_em(layout.row_gap)}; }}
+.page-lane {{  min-width: 0; }}
+.page-item {{ min-width: 0; box-sizing: border-box; overflow-wrap: anywhere; }}
+.page-item + .page-item {{ margin-top: {_em(layout.item_gap)}; }}
+.page-item > * {{ margin: 0; max-width: 100%; }}
+.flow-text {{ white-space: pre-wrap; }}
+h1.flow-text {{ font-size: {_em(layout.heading_font_size)}; line-height: {layout.heading_line_height:g}; }}
+figure img {{ display: block; max-width: 100%; height: auto; }}
+table {{ border-collapse: collapse; width: {round(layout.table_width * 100, 8):g}%; table-layout: {layout.table_layout}; }}
+td {{ border: 1px solid #777; padding: {_em(layout.table_cell_padding)}; }}
 """
+
+
+STYLE = epub_style()
 CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
 <rootfiles><rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/></rootfiles>
@@ -86,10 +105,21 @@ def _emphasis(text, terms):
     return "".join([*parts, escape(text[end:])])
 
 
-def _element(block):
-    style = block.style
-    if style is None and block.first_line_indent and block.text and not block.text[0].isspace():
-        style = f"text-indent:{block.first_line_indent:.1f}em"
+def _indent_style(block, layout, non_paragraph_regions):
+    if not block.text or block.text[0].isspace():
+        return None
+    if layout.indent_mode == "source" and block.first_line_indent:
+        return f"text-indent:{block.first_line_indent:.1f}em"
+    if (layout.indent_mode == "fixed" and layout.fixed_indent and block.kind == "text"
+            and not (block.annotation or block.folio or block.caption_for or block.align_page_numbers)
+            and not (block.text.strip().isdigit() or LIST_MARKER.match(block.text))
+            and any(source.bbox not in non_paragraph_regions for source in block.sources)):
+        return f"text-indent:{_em(layout.fixed_indent)}"
+    return None
+
+
+def _element(block, layout, non_paragraph_regions):
+    style = block.style if block.style is not None else _indent_style(block, layout, non_paragraph_regions)
     attrs = f' style="{_attr(style)}"' if style else ""
     if block.text is not None:
         tag = "h1" if block.kind == "heading" else "p"
@@ -108,44 +138,29 @@ def _element(block):
             f'alt="{_attr(alt)} · {block.sources[0].page}"/></figure>')
 
 
-def _page_layout(page):
+def _page_layout(page, layout):
     blocks = {block.id: block for block in page.blocks}
     boxes = {identifier: relative_box(block, page) for identifier, block in blocks.items()}
-    aspect = page.height / page.width
+    rows = page_structure(page, layout).rows
+    alignments = row_alignments(rows, boxes, {block.id for block in page.blocks if block.kind == "text"}, layout)
+    non_paragraph_regions = set()
+    if layout.indent_mode == "fixed":
+        non_paragraph_regions = {proposal.source.bbox for proposal in page.proposals if proposal.kind != "text"}
     bands = []
-    previous_bottom = 0
-    for row in page_structure(page).rows:
-        band_top = min(boxes[identifier][1] for lane in row for identifier in lane)
+    for row, alignment in zip(rows, alignments, strict=True):
         lanes = []
-        previous_right = 0
         for lane in row:
-            lane_left = min(boxes[identifier][0] for identifier in lane)
-            lane_right = max(boxes[identifier][2] for identifier in lane)
-            lane_width = lane_right - lane_left
-            items = []
-            item_bottom = band_top
-            for identifier in lane:
-                x0, y0, x1, y1 = boxes[identifier]
-                indent = (x0 - lane_left) / lane_width
-                width = (x1 - x0) / lane_width
-                gap = max(0, y0 - item_bottom) * aspect / lane_width
-                items.append(f'<div class="page-item" style="margin-left:{indent:.6%};width:{width:.6%};'
-                             f'padding-top:{gap:.6%}">{_element(blocks[identifier])}</div>')
-                item_bottom = max(item_bottom, y1)
-            lanes.append(f'<div class="page-lane" style="margin-left:{lane_left - previous_right:.6%};'
-                         f'width:{lane_width:.6%}">{"".join(items)}</div>')
-            previous_right = lane_right
-        gap = max(0, band_top - previous_bottom) * aspect
-        bands.append(f'<div class="page-band" style="padding-top:{gap:.6%}">{"".join(lanes)}</div>')
-        previous_bottom = max(boxes[identifier][3] for lane in row for identifier in lane)
-    bottom_gap = max(0, 1 - previous_bottom) * aspect
-    return f'<div class="page-layout" style="padding-bottom:{bottom_gap:.6%}">{"".join(bands)}</div>'
+            items = "".join(f'<div class="page-item">{_element(blocks[identifier], layout, non_paragraph_regions)}</div>'
+                            for identifier in lane)
+            lanes.append(f'<div class="page-lane">{items}</div>')
+        bands.append(f'<div class="page-band" data-align="{alignment}">{"".join(lanes)}</div>')
+    return f'<div class="page-layout">{"".join(bands)}</div>'
 
 
-def page_xhtml(book, page):
+def page_xhtml(book, page, *, layout=LAYOUT):
     marker = (f'<span epub:type="pagebreak" role="doc-pagebreak" id="page-{page.number}" '
               f'aria-label="{page.number}"></span>')
-    return _xhtml(book.title, book.language, marker + _page_layout(page), page.style)
+    return _xhtml(book.title, book.language, marker + _page_layout(page, layout), page.style)
 
 
 def _write(zipfile, path, content, method=ZIP_DEFLATED):
@@ -154,7 +169,7 @@ def _write(zipfile, path, content, method=ZIP_DEFLATED):
     zipfile.writestr(info, content)
 
 
-def write_epub(book, assets: Path, target: Path):
+def write_epub(book, assets: Path, target: Path, *, layout=LAYOUT):
     manifest, spine, files = [], [], {}
     images = {}
 
@@ -172,9 +187,9 @@ def write_epub(book, assets: Path, target: Path):
     navigation = (f'<nav epub:type="toc" id="toc"><h1>Contents</h1>{toc}</nav>'
                   f'<nav epub:type="page-list" id="page-list"><h2>Pages</h2>{page_list}</nav>')
     add("nav.xhtml", "application/xhtml+xml", _xhtml(book.title, book.language, navigation), "nav")
-    add("book.css", "text/css", STYLE)
+    add("book.css", "text/css", epub_style(layout))
     for page in included:
-        key = add(f"p{page.number}.xhtml", "application/xhtml+xml", page_xhtml(book, page))
+        key = add(f"p{page.number}.xhtml", "application/xhtml+xml", page_xhtml(book, page, layout=layout))
         spine.append(f'<itemref idref="{key}"/>')
         for block in page.blocks:
             if block.asset:
