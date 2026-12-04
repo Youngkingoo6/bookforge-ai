@@ -31,10 +31,10 @@ def epub_style(layout=LAYOUT):
 .page-item {{ min-width: 0; box-sizing: border-box; overflow-wrap: anywhere; }}
 .page-item + .page-item {{ margin-top: {_em(layout.item_gap)}; }}
 .page-item > * {{ margin: 0; max-width: 100%; }}
-.page-notes {{ font-size: .82em; }}
-.page-notes .note-group {{ display: block; }}
+.page-notes {{ font-size: {_em(layout.note_font_size)}; }}
+.page-notes .note-group {{ display: {"block" if layout.note_flow == "one_per_line" else "inline"}; }}
 .page-notes .page-item, .page-notes .flow-text {{ display: inline; }}
-.page-notes .flow-text {{ font-size: 1em !important; white-space: normal; overflow-wrap: anywhere; }}
+.page-notes .flow-text {{ font-size: 1em !important; white-space: {"normal" if layout.note_wrap == "auto" else "pre-wrap"}; overflow-wrap: anywhere; }}
 .page-layout > * + .page-notes, .page-notes + .page-band {{ margin-top: {_em(layout.row_gap)}; }}
 .flow-text {{ white-space: pre-wrap; }}
 h1.flow-text {{ font-size: {_em(layout.heading_font_size)}; line-height: {layout.heading_line_height:g}; }}
@@ -218,9 +218,10 @@ def _page_layout(page, layout):
             items.append(f'<div class="page-item">{_element(block, layout, set())}</div>')
         groups.append(f'<div class="note-group">{"".join(items)}</div>')
     content = _page_bands(page.model_copy(update={"blocks": body, "structure": None}), layout)
-    content += f'<div class="page-notes">{"".join(groups)}</div>'
-    if footer:
-        content += _page_bands(page.model_copy(update={"blocks": footer, "structure": None}), layout)
+    separator = " " if layout.note_flow == "continuous" else ""
+    note_html = f'<div class="page-notes">{separator.join(groups)}</div>'
+    footer_html = _page_bands(page.model_copy(update={"blocks": footer, "structure": None}), layout) if footer else ""
+    content += note_html + footer_html if layout.note_position == "before_footer" else footer_html + note_html
     return f'<div class="page-layout">{content}</div>'
 
 

@@ -63,6 +63,19 @@ class LayoutSettings(BaseModel):
         .85, "页脚区域起点", "从原页顶部量起，用于核对 OCR 标出的页脚和印刷页码。",
         "行列与对齐", "%", maximum=1)
 
+    note_position: Literal["before_footer", "after_footer"] = _choice(
+        "before_footer", "注释位置", "边注和原页脚注统一放在本页正文之后。",
+        "页末注释", {"before_footer": "印刷页脚之前", "after_footer": "印刷页脚之后"})
+    note_font_size: float = _rule(
+        .82, "注释字号", "相对于正文字号，边注和脚注使用同一比例。",
+        "页末注释", "%", minimum=.5, maximum=.99)
+    note_flow: Literal["one_per_line", "continuous"] = _choice(
+        "one_per_line", "注释排列", "以一条完整注释为单位，同一条的术语与释义接排。",
+        "页末注释", {"one_per_line": "每条另起一行", "continuous": "多条连续排"})
+    note_wrap: Literal["auto", "preserve_breaks"] = _choice(
+        "auto", "条内换行", "根据可用宽度自动换行，也可同时保留原文中的换行。",
+        "页末注释", {"auto": "自动换行", "preserve_breaks": "保留原文换行并自动折行"})
+
     shared_left_tolerance: float = _rule(
         .005, "共享左边界误差", "连续文字行的最左与最右起始位置之差，占原页宽度。",
         "连续文字行", "%", maximum=1)

@@ -996,6 +996,14 @@ class CoreAcceptance(unittest.TestCase):
             self.assertIsNotNone(bands[-1].find(".//*[@id='p1-5']"))
             for block in book.pages[0].blocks:
                 self.assertEqual(len(dom.findall(f".//*[@id='{block.id}']")), 1)
+            layout = type(LAYOUT)(note_position="after_footer", note_flow="continuous",
+                                  note_wrap="preserve_breaks", note_font_size=.75)
+            custom = ET.fromstring(page_xhtml(book, book.pages[0], layout=layout))
+            self.assertEqual(custom.find(".//*[@class='page-layout']")[-1].get("class"), "page-notes")
+            css = epub_style(layout)
+            self.assertIn(".page-notes { font-size: .75em; }", css)
+            self.assertIn(".note-group { display: inline; }", css)
+            self.assertIn("white-space: pre-wrap; overflow-wrap: anywhere", css)
 
     def test_page_note_types_and_existing_ocr_revision(self):
         with TemporaryDirectory() as tmp, pdf.open() as document:
