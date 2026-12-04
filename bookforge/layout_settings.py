@@ -161,6 +161,16 @@ class LayoutSettings(BaseModel):
         .003, "原生段内换行距离", "同一原生文字块上下行顶部的距离须超过此比例，占原页高度。",
         "下次转换 · 原生 PDF 阅读顺序", "%", maximum=1)
 
+    directory_table_recovery: Literal["enabled", "disabled"] = _choice(
+        "enabled", "目录表格纠正", "启用后，把符合目录结构的 OCR 表格还原为目录文字。保存后在下次转换时应用。",
+        "下次转换 · 目录识别", {"enabled": "启用", "disabled": "关闭"})
+    directory_table_edge_tolerance: float = _rule(
+        .025, "目录栏边界容差", "候选区域与同栏目录条目的左右边界各允许相差多少，占原页宽度。",
+        "下次转换 · 目录识别", "%", maximum=1)
+    directory_table_rule_span: float = _rule(
+        .65, "表格线长度阈值", "横线占区域宽度、竖线占区域高度达到此比例时保留表格原图。数值越小，越容易判定为表格。",
+        "下次转换 · 目录识别", "%", minimum=.01, maximum=1)
+
     def grouping_values(self):
         return self.model_dump(include={"row_overlap", "column_overlap", "column_continuation_gap", "footer_region_start"})
 
@@ -168,6 +178,7 @@ class LayoutSettings(BaseModel):
         return self.model_dump(include={
             "native_row_overlap", "native_column_gutter", "native_paragraph_line_offset",
             "section_icon_recovery", "section_icon_gap", "section_icon_width", "section_icon_height",
+            "directory_table_recovery", "directory_table_edge_tolerance", "directory_table_rule_span",
         })
 
 

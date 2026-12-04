@@ -369,27 +369,28 @@ def _reference_table_rows(text):
     return entries if values == sorted(values) else []
 
 
-def _table_has_rules(page, rect):
+def _table_has_rules(page, rect, span):
     raster = page.get_pixmap(clip=rect, dpi=144, colorspace=pdf.csGRAY, alpha=False)
     ink = raster.samples.translate(DIAGRAM_INK)
     width, height, stride = raster.width, raster.height, raster.stride
     return (
-        any(len(stroke[0]) >= .65 * width for y in range(0, len(ink), stride)
+        any(len(stroke[0]) >= span * width for y in range(0, len(ink), stride)
             for stroke in DIAGRAM_INK_RUN.finditer(ink[y:y + width]))
-        or any(len(stroke[0]) >= .65 * height for x in range(width)
+        or any(len(stroke[0]) >= span * height for x in range(width)
                for stroke in DIAGRAM_INK_RUN.finditer(ink[x::stride]))
     )
 
 
 def _recover_reference_tables(page, blocks, proposals, candidates, layout):
     """Recover OCR rows that continue an established directory column."""
-    if not candidates:
+    if layout.directory_table_recovery == "disabled" or not candidates:
         return blocks
     draft = Page(number=page.number + 1, width=page.rect.width, height=page.rect.height,
                  rotation=page.rotation, blocks=blocks, proposals=proposals)
     structure = page_structure(draft, layout)
     references = set(structure.page_references)
     by_id = {block.id: block for block in blocks}
+    edge_tolerance = layout.directory_table_edge_tolerance * page.rect.width
     for row in structure.rows:
         for lane in row:
             for index, key in enumerate(lane):
@@ -399,7 +400,7 @@ def _recover_reference_tables(page, blocks, proposals, candidates, layout):
                 previous = next((by_id[item] for item in reversed(lane[:index]) if item in references), None)
                 following = next((by_id[item] for item in lane[index + 1:] if item in references), None)
                 neighbors = [block for block in (previous, following) if block is not None]
-                if not any(all(abs(edge - block.sources[0].bbox[axis]) <= .025 * page.rect.width
+                if not any(all(abs(edge - block.sources[0].bbox[axis]) <= edge_tolerance
                                for axis, edge in ((0, rect.x0), (2, rect.x1))) for block in neighbors):
                     continue
                 first, last = int(entries[0][1]), int(entries[-1][1])
@@ -407,7 +408,7 @@ def _recover_reference_tables(page, blocks, proposals, candidates, layout):
                     continue
                 if following and int(PAGE_REFERENCE.search(following.text)[3]) < last:
                     continue
-                if _table_has_rules(page, rect):
+                if _table_has_rules(page, rect, layout.directory_table_rule_span):
                     continue
                 by_id[key] = Block(id=key, kind="text", sources=[_source(page, rect)],
                                    text="\n".join(f"{label} {number}" for label, number in entries),

@@ -238,7 +238,7 @@ class CoreAcceptance(unittest.TestCase):
     def test_scan_recovers_unruled_directory_rows_from_a_table_proposal(self):
         with TemporaryDirectory() as tmp, pdf.open() as document:
             original = document.new_page(width=440, height=520)
-            table = (40, 79, 176, 132)
+            table = (41, 79, 176, 132)
             regions = [
                 ("table", table, "| Summary | 010 |\n| --- | --- |\n| Exercises | 011 |"),
             ]
@@ -254,7 +254,15 @@ class CoreAcceptance(unittest.TestCase):
             self.assertEqual(recovered.kind, "text")
             self.assertEqual(recovered.text, "Summary 010\nExercises 011")
             self.assertEqual(recovered.sources, [proposals[0].source])
-            original.draw_line((40, 107), (176, 107), width=1)
+            for values in ({"directory_table_recovery": "disabled"}, {"directory_table_edge_tolerance": 0}):
+                with self.subTest(values=values):
+                    layout = LAYOUT.model_copy(update=values)
+                    self.assertEqual(_scan_blocks(original, Path(tmp), proposals, [], layout=layout)[0].kind, "table")
+            original.draw_line((41, 107), (100, 107), width=1)
+            self.assertEqual(_scan_blocks(original, Path(tmp), proposals, [])[0].kind, "text")
+            stricter_lines = LAYOUT.model_copy(update={"directory_table_rule_span": .35})
+            self.assertEqual(_scan_blocks(original, Path(tmp), proposals, [], layout=stricter_lines)[0].kind, "table")
+            original.draw_line((41, 107), (176, 107), width=1)
             protected = _scan_blocks(original, Path(tmp), proposals, [])[0]
             self.assertEqual(protected.kind, "table")
             self.assertIsNotNone(protected.asset)

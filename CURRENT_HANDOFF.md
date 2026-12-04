@@ -64,7 +64,8 @@ docker ps --filter label=com.docker.compose.project=bookforge --format '{{.Names
 
 ## 最近验证与后续维护
 
-- 本次交接在当前工作树重跑 `.venv-workbench/bin/python -m unittest discover -s tests`，53 项通过。
+- 本次提交目录识别配置前运行 `.venv-workbench/bin/python -m unittest discover -s tests -q`，59 项全部通过。
 - 提取器 25、导出器 37 的已有全书复验覆盖 566 页，仅第 18–26 页 XHTML 变化，EPUBCheck 零错误、零警告。390 和 1440 px 浏览器验证及完整输出见本机 `.cache/workbench/toc-flow/`。正式版与原方案的差距见[架构对照](docs/ARCHITECTURE.md#与原始分享方案的对照)。
 - 提取器 26 在生成 BookIR 时，根据既有目录栏、条目和页码两列、邻近页码顺序和原图表格线核对 OCR 表格候选。第 25 页四项保留来源转为文字，宽窄屏都可编辑且页码在左栏末端对齐。活动项目复用原 OCR 批次，人工修正记录为空。566 页对照仅 `p25-1` 变化，EPUBCheck 零错误、零警告。在仓库根目录运行 `PYTHONPATH=. .venv-workbench/bin/python .cache/workbench/toc-table/check-live.py` 可对照修订和预览，完整全书验收结果见 `.cache/workbench/toc-table/full-verified.log`。[第 25 页](http://127.0.0.1:18088/?job=9f01b1be-ab2b-45c2-b6b6-e7ad22e782e0&page=25)
+- 工作台「排版设置 → 下次转换 · 目录识别」可配置目录表格纠正、栏边界容差和表格线长度阈值，默认启用、2.5% 和 65%。设置随任务进入提取缓存键。隔离工作台实测保存、刷新、关闭或收紧容差后重用真实 OCR 批次，第 25 页首块回到原图；恢复默认则命中原有可重排修订。正式工作台在 390 和 1440 px 核对设置页和第 25 页。复验见 `.cache/workbench/toc-settings/`。[排版设置](http://127.0.0.1:18088/?settings=layout)
 - 后续交接在本页更新当前修订、待复核项和验证结果。逐次实验、旧修订与复现细节写入[交接历史](HANDOFF_HISTORY.md)。部署、浏览器验证与 Kindle 实机操作见[运行手册](docs/OPERATIONS.md)。
