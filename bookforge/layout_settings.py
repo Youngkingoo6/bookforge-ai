@@ -82,9 +82,9 @@ class LayoutSettings(BaseModel):
     figure_caption_detection: Literal["automatic", "linked"] = _choice(
         "automatic", "图注识别", "识别同栏图片下方的 OCR 图注，或连续排在图下的说明和图片来源。已关联的图注始终保留。",
         "插图与图注", {"automatic": "自动识别", "linked": "仅使用已明确关联的图注"})
-    captioned_image_size: Literal["intrinsic", "fit"] = _choice(
-        "intrinsic", "带图注的图片尺寸", "原尺寸按图片像素显示，窄屏可横向查看。图注字号跟随「页末注释」。",
-        "插图与图注", {"intrinsic": "保持原尺寸", "fit": "适应栏宽"})
+    captioned_image_size: Literal["source", "intrinsic", "fit"] = _choice(
+        "source", "带图注的图片尺寸", "按原 PDF 图框宽度显示，超出可用栏宽时等比缩小。图注字号跟随「页末注释」。",
+        "插图与图注", {"source": "按原 PDF 尺寸", "intrinsic": "按原图像素", "fit": "适应栏宽"})
 
     shared_left_tolerance: float = _rule(
         .005, "共享左边界误差", "连续文字行的最左与最右起始位置之差，占原页宽度。",

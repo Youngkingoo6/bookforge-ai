@@ -38,7 +38,7 @@ def epub_style(layout=LAYOUT):
 .with-captioned-image > .page-lane {{ flex: 1 1 10em; }}
 .with-captioned-image > .picture-lane {{ flex: 0 0 auto; width: min-content; max-width: 100%; }}
 .picture-lane .captioned-picture {{ overflow-x: auto; }}
-.picture-lane .captioned-picture img {{ max-width: none; width: auto; }}
+.picture-lane .captioned-picture img:not([width]) {{ max-width: none; width: auto; }}
 .page-notes .note-group {{ display: {"block" if layout.note_flow == "one_per_line" else "inline"}; }}
 .page-notes .page-item, .page-notes .flow-text {{ display: inline; }}
 .page-notes .flow-text {{ font-size: 1em !important; white-space: {"normal" if layout.note_wrap == "auto" else "pre-wrap"}; overflow-wrap: anywhere; }}
@@ -171,7 +171,12 @@ def _element(block, layout, non_paragraph_regions, *, page_reference=False, figu
     alt = block.label or {"page": "Original page", "table": "Original table", "formula": "Original formula",
                           "vector": "Original drawing", "image": "Original illustration"}[block.kind]
     figure_class = ' class="captioned-picture"' if captioned_image else ""
-    return (f'<figure id="{block.id}"{figure_class}{attrs}><img class="{block.kind}" src="assets/{block.asset.filename}" '
+    width = ""
+    if captioned_image and layout.captioned_image_size == "source":
+        x0, _, x1, _ = block.asset.source.bbox
+        # PDF points are 1/72 inch; XHTML image dimensions use 96 CSS pixels per inch.
+        width = f' width="{max(1, round((x1 - x0) * 96 / 72))}"'
+    return (f'<figure id="{block.id}"{figure_class}{attrs}><img class="{block.kind}"{width} src="assets/{block.asset.filename}" '
             f'alt="{_attr(alt)} · {block.sources[0].page}"/></figure>')
 
 
@@ -200,7 +205,7 @@ def _page_bands(page, layout):
         lanes = []
         has_picture = False
         for lane in row:
-            picture = layout.captioned_image_size == "intrinsic" and not pictures.isdisjoint(lane)
+            picture = layout.captioned_image_size != "fit" and not pictures.isdisjoint(lane)
             has_picture |= picture
             items = "".join(
                 f'<div class="page-item">{_element(blocks[key], layout, non_paragraph_regions,
@@ -209,7 +214,12 @@ def _page_bands(page, layout):
                 for key in lane
             )
             lane_class = "page-lane picture-lane" if picture else "page-lane"
-            lanes.append(f'<div class="{lane_class}">{items}</div>')
+            lane_style = ""
+            if picture and layout.captioned_image_size == "source":
+                # Give both the illustration and its reflowable text a source-sized column.
+                lane_width = max(boxes[key][2] for key in lane) - min(boxes[key][0] for key in lane)
+                lane_style = f' style="width:{lane_width * page.width:.2f}pt"'
+            lanes.append(f'<div class="{lane_class}"{lane_style}>{items}</div>')
         classes = "page-band toc-columns" if any(page_references.intersection(lane) for lane in row) else "page-band"
         if has_picture:
             classes += " with-captioned-image"

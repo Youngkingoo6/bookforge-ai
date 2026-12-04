@@ -660,6 +660,10 @@ class CoreAcceptance(unittest.TestCase):
             return [el.get("id") for el in dom.iter() if "figure-caption" in el.get("class", "").split()]
 
         self.assertEqual(caption_ids(), ["p1-2", "p1-3"])
+        image_path = ".//*[@id='p1-1']/{*}img"
+        self.assertEqual(ET.fromstring(page_xhtml(book, page)).find(image_path).get("width"), "183")
+        intrinsic = LAYOUT.model_copy(update={"captioned_image_size": "intrinsic"})
+        self.assertIsNone(ET.fromstring(page_xhtml(book, page, layout=intrinsic)).find(image_path).get("width"))
         linked = LAYOUT.model_copy(update={"figure_caption_detection": "linked"})
         self.assertEqual(caption_ids(linked), [])
         fitted = LAYOUT.model_copy(update={"captioned_image_size": "fit"})
