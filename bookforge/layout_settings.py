@@ -70,7 +70,7 @@ class LayoutSettings(BaseModel):
         "omit", "数字边注（含星号）", "处理整条为数字或数字后带一个星号的独立边注，包括 OCR 转义的星号。",
         "页末注释", {"omit": "删除", "keep": "保留"})
     note_font_size: float = _rule(
-        .82, "注释字号", "相对于正文字号，边注和脚注使用同一比例。",
+        .82, "注释字号", "相对于正文字号，边注、脚注和插图说明共用此比例。",
         "页末注释", "%", minimum=.5, maximum=.99)
     note_flow: Literal["one_per_line", "continuous"] = _choice(
         "one_per_line", "注释排列", "以一条完整注释为单位，同一条的术语与释义接排。",
@@ -78,6 +78,13 @@ class LayoutSettings(BaseModel):
     note_wrap: Literal["auto", "preserve_breaks"] = _choice(
         "auto", "条内换行", "根据可用宽度自动换行，也可同时保留原文中的换行。",
         "页末注释", {"auto": "自动换行", "preserve_breaks": "保留原文换行并自动折行"})
+
+    figure_caption_detection: Literal["automatic", "linked"] = _choice(
+        "automatic", "图注识别", "识别同栏图片下方的 OCR 图注，或连续排在图下的说明和图片来源。已关联的图注始终保留。",
+        "插图与图注", {"automatic": "自动识别", "linked": "仅使用已明确关联的图注"})
+    captioned_image_size: Literal["intrinsic", "fit"] = _choice(
+        "intrinsic", "带图注的图片尺寸", "原尺寸按图片像素显示，窄屏可横向查看。图注字号跟随「页末注释」。",
+        "插图与图注", {"intrinsic": "保持原尺寸", "fit": "适应栏宽"})
 
     shared_left_tolerance: float = _rule(
         .005, "共享左边界误差", "连续文字行的最左与最右起始位置之差，占原页宽度。",

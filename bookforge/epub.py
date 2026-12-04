@@ -10,7 +10,8 @@ from .extract import digest_file
 from .layout_settings import LAYOUT
 from .list_markers import LIST_MARKER
 from .notes import note_groups, page_without_numeric_margin_notes
-from .scan_layout import PAGE_REFERENCE, footer_block_ids, footer_row_numbers, page_structure, relative_box, row_alignments
+from .scan_layout import (PAGE_REFERENCE, figure_caption_links, footer_block_ids, footer_row_numbers,
+                          page_structure, relative_box, row_alignments)
 
 
 def _em(value):
@@ -36,8 +37,8 @@ def epub_style(layout=LAYOUT):
 .page-band.with-captioned-image {{ flex-wrap: wrap; align-items: flex-start; }}
 .with-captioned-image > .page-lane {{ flex: 1 1 10em; }}
 .with-captioned-image > .picture-lane {{ flex: 0 0 auto; width: min-content; max-width: 100%; }}
-.picture-lane figure {{ overflow-x: auto; }}
-.picture-lane figure img {{ max-width: none; width: auto; }}
+.picture-lane .captioned-picture {{ overflow-x: auto; }}
+.picture-lane .captioned-picture img {{ max-width: none; width: auto; }}
 .page-notes .note-group {{ display: {"block" if layout.note_flow == "one_per_line" else "inline"}; }}
 .page-notes .page-item, .page-notes .flow-text {{ display: inline; }}
 .page-notes .flow-text {{ font-size: 1em !important; white-space: {"normal" if layout.note_wrap == "auto" else "pre-wrap"}; overflow-wrap: anywhere; }}
@@ -147,7 +148,7 @@ def _reference_text(text, terms):
         yield f'<div class="toc-label">{_emphasis(text[start:], terms)}</div>'
 
 
-def _element(block, layout, non_paragraph_regions, *, page_reference=False, figure_caption=False):
+def _element(block, layout, non_paragraph_regions, *, page_reference=False, figure_caption=False, captioned_image=False):
     style = block.style
     if style is None and not page_reference:
         style = _indent_style(block, layout, non_paragraph_regions)
@@ -169,28 +170,9 @@ def _element(block, layout, non_paragraph_regions, *, page_reference=False, figu
         return f'<table id="{block.id}"{attrs}><tbody>{rows}</tbody></table>'
     alt = block.label or {"page": "Original page", "table": "Original table", "formula": "Original formula",
                           "vector": "Original drawing", "image": "Original illustration"}[block.kind]
-    return (f'<figure id="{block.id}"{attrs}><img class="{block.kind}" src="assets/{block.asset.filename}" '
+    figure_class = ' class="captioned-picture"' if captioned_image else ""
+    return (f'<figure id="{block.id}"{figure_class}{attrs}><img class="{block.kind}" src="assets/{block.asset.filename}" '
             f'alt="{_attr(alt)} · {block.sources[0].page}"/></figure>')
-
-
-def _picture_lane(lane, blocks, boxes):
-    """Recognize a picture followed by its captions in the same source column."""
-    image, *captions = (blocks[key] for key in lane)
-    if image.kind != "image" or not captions:
-        return False
-    if all(block.caption_for == image.id for block in captions):
-        return True
-    # Older OCR revisions stored both the description and image credit as ordinary text.
-    if not re.match(r"^图片来源\s*[:：]", (captions[-1].text or "").strip()):
-        return False
-    left, _, right, bottom = boxes[image.id]
-    for block in captions:
-        x0, y0, x1, y1 = boxes[block.id]
-        if (block.kind != "text" or block.folio or block.annotation or block.caption_for not in (None, image.id)
-                or abs(x0 - left) > .012 or x1 > right + .012 or not -.004 <= y0 - bottom <= .02):
-            return False
-        bottom = y1
-    return True
 
 
 def _page_bands(page, layout):
@@ -198,6 +180,8 @@ def _page_bands(page, layout):
     boxes = {identifier: relative_box(block, page) for identifier, block in blocks.items()}
     structure = page_structure(page, layout)
     rows = structure.rows
+    captions = figure_caption_links(page, rows, boxes, layout)
+    pictures = {key for key in captions.values() if key in blocks and blocks[key].kind == "image"}
     page_references = set(structure.page_references)
     alignments = row_alignments(rows, boxes, {block.id for block in page.blocks if block.kind == "text"}, layout)
     footer_rows = footer_row_numbers(page, rows, layout)
@@ -216,12 +200,12 @@ def _page_bands(page, layout):
         lanes = []
         has_picture = False
         for lane in row:
-            picture = _picture_lane(lane, blocks, boxes)
+            picture = layout.captioned_image_size == "intrinsic" and not pictures.isdisjoint(lane)
             has_picture |= picture
             items = "".join(
                 f'<div class="page-item">{_element(blocks[key], layout, non_paragraph_regions,
                                                    page_reference=key in page_references,
-                                                   figure_caption=picture and key != lane[0])}</div>'
+                                                   figure_caption=key in captions, captioned_image=key in pictures)}</div>'
                 for key in lane
             )
             lane_class = "page-lane picture-lane" if picture else "page-lane"

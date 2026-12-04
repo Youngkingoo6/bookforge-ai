@@ -655,17 +655,25 @@ class CoreAcceptance(unittest.TestCase):
         book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="zh",
                     rights="Original test fixture", pages=[page])
 
-        def caption_ids():
-            dom = ET.fromstring(page_xhtml(book, page))
+        def caption_ids(layout=LAYOUT):
+            dom = ET.fromstring(page_xhtml(book, page, layout=layout))
             return [el.get("id") for el in dom.iter() if "figure-caption" in el.get("class", "").split()]
 
         self.assertEqual(caption_ids(), ["p1-2", "p1-3"])
+        linked = LAYOUT.model_copy(update={"figure_caption_detection": "linked"})
+        self.assertEqual(caption_ids(linked), [])
+        fitted = LAYOUT.model_copy(update={"captioned_image_size": "fit"})
+        self.assertEqual(caption_ids(fitted), ["p1-2", "p1-3"])
+        self.assertNotIn("picture-lane", page_xhtml(book, page, layout=fitted))
         self.assertIn(".flow-text.figure-caption { font-size: .73em", epub_style(LAYOUT.model_copy(
             update={"note_font_size": .73})))
         page.blocks[2].text = "普通段落"
         self.assertEqual(caption_ids(), [])
-        page.blocks[1].caption_for = image.id
+        page.proposals = [Proposal(engine="mineru", version="test", kind="captions",
+                                   source=page.blocks[1].sources[0])]
         self.assertEqual(caption_ids(), ["p1-2"])
+        page.blocks[1].caption_for = image.id
+        self.assertEqual(caption_ids(linked), ["p1-2"])
 
     def test_section_icons_are_paired_by_original_coordinates(self):
         def pair(number, image_box, title_box, label):

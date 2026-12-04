@@ -69,6 +69,50 @@ def relative_box(block, page):
     return x0 / page.width, y0 / page.height, x1 / page.width, y1 / page.height
 
 
+def figure_caption_links(page, rows, boxes, layout):
+    """Associate independent caption text with its illustration without changing reading order."""
+    links = {b.id: b.caption_for for b in page.blocks if b.caption_for}
+    if layout.figure_caption_detection == "linked":
+        return links
+    blocks = {b.id: b for b in page.blocks}
+    regions = [p.source.bbox for p in page.proposals if p.kind in ("captions", "footnotes")]
+    marked = {b.id for b in page.blocks if b.kind == "text" and len(b.sources) == 1
+              and any(all(isclose(a, v, rel_tol=0, abs_tol=.001) for a, v in zip(b.sources[0].bbox, region))
+                      for region in regions)}
+    for row in rows:
+        for lane in row:
+            for index, key in enumerate(lane):
+                if blocks[key].kind != "image":
+                    continue
+                left, _, right, bottom = boxes[key]
+                pending = None
+                for candidate in lane[index + 1:]:
+                    block = blocks[candidate]
+                    if (block.kind != "text" or block.annotation or block.folio
+                            or block.caption_for not in (None, key)):
+                        break
+                    x0, y0, x1, y1 = boxes[candidate]
+                    gap = y0 - bottom
+                    if candidate in marked or block.caption_for == key:
+                        if not (left <= (x0 + x1) / 2 <= right and -.004 <= gap <= .035):
+                            break
+                        links[candidate] = key
+                        pending = None
+                    elif abs(x0 - left) <= .012 and x1 <= right + .012 and -.004 <= gap <= .02:
+                        if re.match(r"^图片来源\s*[:：]", block.text.strip()):
+                            links[candidate] = key
+                            if pending:
+                                links[pending] = key
+                            break
+                        if pending:
+                            break
+                        pending = candidate
+                    else:
+                        break
+                    bottom = y1
+    return links
+
+
 def row_alignment(row, boxes, layout=LAYOUT):
     lane_edges = [(min(boxes[key][0] for key in lane), max(boxes[key][2] for key in lane)) for lane in row]
     left_edge = min(left for left, _ in lane_edges)
