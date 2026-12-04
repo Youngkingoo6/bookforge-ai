@@ -14,6 +14,7 @@ from .adapters import import_proposals
 from .geometry import SOURCE_CROP_PADDING, article_icon_matches, article_label
 from .ir import Asset, Block, Book, OutlineEntry, Page, SourceRef
 from .list_markers import format_list_markers
+from .scan_layout import PAGE_REFERENCE, page_structure
 
 VISIBLE_TEXT = pdf.TEXTFLAGS_DICT & ~(pdf.TEXT_PRESERVE_IMAGES | pdf.TEXT_CID_FOR_UNKNOWN_UNICODE)
 ALLOWED_TEXT = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
@@ -351,7 +352,69 @@ def _split_linked_regions(page, regions):
             yield start, stop, bounds
 
 
-def _scan_blocks(page, assets, proposals, omissions):
+def _reference_table_rows(text):
+    """Read only a two-column Markdown table with plain labels and page numbers."""
+    rows = [line.strip().split("|") for line in text.strip().splitlines()]
+    if len(rows) < 3 or any(len(row) != 4 or row[0] or row[-1] for row in rows):
+        return []
+    if not all(re.fullmatch(r":?-{3,}:?", cell.strip()) for cell in rows[1][1:3]):
+        return []
+    entries = [(row[1].strip(), row[2].strip()) for row in rows[:1] + rows[2:]]
+    if any(not any(char.isalpha() for char in label) or UNRELIABLE.search(label)
+           or ALLOWED_TEXT.search(label) or OCR_MARKUP.search(label) or not re.fullmatch(r"[0-9]{1,4}", number)
+           for label, number in entries):
+        return []
+    values = [int(number) for _, number in entries]
+    return entries if values == sorted(values) else []
+
+
+def _table_has_rules(page, rect):
+    raster = page.get_pixmap(clip=rect, dpi=144, colorspace=pdf.csGRAY, alpha=False)
+    ink = raster.samples.translate(DIAGRAM_INK)
+    width, height, stride = raster.width, raster.height, raster.stride
+    return (
+        any(len(stroke[0]) >= .65 * width for y in range(0, len(ink), stride)
+            for stroke in DIAGRAM_INK_RUN.finditer(ink[y:y + width]))
+        or any(len(stroke[0]) >= .65 * height for x in range(width)
+               for stroke in DIAGRAM_INK_RUN.finditer(ink[x::stride]))
+    )
+
+
+def _recover_reference_tables(page, blocks, proposals, candidates, layout):
+    """Recover OCR rows that continue an established directory column."""
+    if not candidates:
+        return blocks
+    draft = Page(number=page.number + 1, width=page.rect.width, height=page.rect.height,
+                 rotation=page.rotation, blocks=blocks, proposals=proposals)
+    structure = page_structure(draft, layout)
+    references = set(structure.page_references)
+    by_id = {block.id: block for block in blocks}
+    for row in structure.rows:
+        for lane in row:
+            for index, key in enumerate(lane):
+                if key not in candidates:
+                    continue
+                rect, entries = candidates[key]
+                previous = next((by_id[item] for item in reversed(lane[:index]) if item in references), None)
+                following = next((by_id[item] for item in lane[index + 1:] if item in references), None)
+                neighbors = [block for block in (previous, following) if block is not None]
+                if not any(all(abs(edge - block.sources[0].bbox[axis]) <= .025 * page.rect.width
+                               for axis, edge in ((0, rect.x0), (2, rect.x1))) for block in neighbors):
+                    continue
+                first, last = int(entries[0][1]), int(entries[-1][1])
+                if previous and int(list(PAGE_REFERENCE.finditer(previous.text))[-1][3]) > first:
+                    continue
+                if following and int(PAGE_REFERENCE.search(following.text)[3]) < last:
+                    continue
+                if _table_has_rules(page, rect):
+                    continue
+                by_id[key] = Block(id=key, kind="text", sources=[_source(page, rect)],
+                                   text="\n".join(f"{label} {number}" for label, number in entries),
+                                   reason="ocr_directory_entries_from_table")
+    return list(by_id.values())
+
+
+def _scan_blocks(page, assets, proposals, omissions, *, layout=settings.LAYOUT):
     if page.rotation or page.first_annot or page.first_widget:
         return _fallback(page, assets, "page_has_rotation_annotations_or_widgets")
     regions = [(pdf.Rect(proposal.source.bbox) & page.rect, proposal) for proposal in proposals]
@@ -375,6 +438,7 @@ def _scan_blocks(page, assets, proposals, omissions):
         linked_diagrams[start] = bounds
         diagram_members.update(range(start + 1, stop))
     blocks = []
+    reference_tables = {}
     raster = None
     flat = []
     for index, (rect, proposal) in enumerate(regions):
@@ -423,10 +487,13 @@ def _scan_blocks(page, assets, proposals, omissions):
         kind = OCR_GRAPHICS.get(proposal.kind, "image")
         reason = f"ocr_{proposal.kind}_source_region" if proposal.kind in OCR_GRAPHICS else "ocr_region_needs_review"
         blocks.append({"kind": kind, "sources": [asset.source], "asset": asset, "reason": reason})
+        if proposal.kind == "table" and (entries := _reference_table_rows(proposal.text)):
+            reference_tables[f"p{page.number + 1}-{len(blocks)}"] = rect, entries
     if not blocks:
         return _fallback(page, assets, "ocr_no_recoverable_regions")
     omissions.extend(flat)
-    return [Block(id=f"p{page.number + 1}-{i}", **block) for i, block in enumerate(blocks, 1)]
+    result = [Block(id=f"p{page.number + 1}-{i}", **block) for i, block in enumerate(blocks, 1)]
+    return _recover_reference_tables(page, result, proposals, reference_tables, layout)
 
 
 def _illustrated_cover(page):
@@ -550,12 +617,12 @@ def build_book(path, assets, *, revision, source_hash, title, default_title, lan
             )
             if scanned:
                 blocks = (_fallback(page, assets, "illustrated_cover_preserved") if _illustrated_cover(page)
-                          else _scan_blocks(page, assets, proposals[number], omissions))
+                          else _scan_blocks(page, assets, proposals[number], omissions, layout=layout))
             else:
                 blocks = _page_blocks(page, assets, proposals[number], headings[number],
                                       preserve_table_images=preserve_table_images, layout=layout)
                 if prefer_ocr and blocks[0].kind == "page" and proposals[number]:
-                    blocks = _scan_blocks(page, assets, proposals[number], omissions)
+                    blocks = _scan_blocks(page, assets, proposals[number], omissions, layout=layout)
             pages.append(Page(number=number, width=page.rect.width, height=page.rect.height,
                               rotation=page.rotation, blocks=blocks, proposals=proposals[number], omissions=omissions))
 

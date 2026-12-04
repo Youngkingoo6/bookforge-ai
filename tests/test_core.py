@@ -226,6 +226,30 @@ class CoreAcceptance(unittest.TestCase):
             self.assertTrue(all(crop.contains(pdf.Rect(box)) for _, box, _ in regions[1:5]))
             self.assertEqual(blocks[2].text, "Ordinary columns")
 
+    def test_scan_recovers_unruled_directory_rows_from_a_table_proposal(self):
+        with TemporaryDirectory() as tmp, pdf.open() as document:
+            original = document.new_page(width=440, height=520)
+            table = (40, 79, 176, 132)
+            regions = [
+                ("table", table, "| Summary | 010 |\n| --- | --- |\n| Exercises | 011 |"),
+            ]
+            for text, number, y in [("Summary", "010", 98), ("Exercises", "011", 121)]:
+                original.insert_text((42, y), text, fontsize=11)
+                original.insert_text((155, y), number, fontsize=11)
+            for x, top, first in [(40, 146, 12), (240, 79, 20)]:
+                regions.extend(("text", (x, top + i * 18, x + 136, top + i * 18 + 14),
+                                f"Chapter entry {first + i:03d}") for i in range(6))
+            proposals = [Proposal(engine="mineru", version="test", kind=kind, text=value,
+                                  source=SourceRef(page=1, bbox=bbox)) for kind, bbox, value in regions]
+            recovered = _scan_blocks(original, Path(tmp), proposals, [])[0]
+            self.assertEqual(recovered.kind, "text")
+            self.assertEqual(recovered.text, "Summary 010\nExercises 011")
+            self.assertEqual(recovered.sources, [proposals[0].source])
+            original.draw_line((40, 107), (176, 107), width=1)
+            protected = _scan_blocks(original, Path(tmp), proposals, [])[0]
+            self.assertEqual(protected.kind, "table")
+            self.assertIsNotNone(protected.asset)
+
     def test_scan_finds_short_left_margin_heading_with_wider_definition(self):
         with TemporaryDirectory() as tmp:
             source, work = Path(tmp) / "source.pdf", Path(tmp) / "job"

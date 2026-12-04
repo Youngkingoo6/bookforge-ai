@@ -6,11 +6,11 @@
 
 | 工作内容 | 当前项目或入口 | 最近核对的结果 |
 | --- | --- | --- |
-| 教材图组、双栏目录 | [第 16 页起的对照工作台](http://127.0.0.1:18088/?job=9f01b1be-ab2b-45c2-b6b6-e7ad22e782e0&page=16) | 项目 `9f01b1be`，修订 `24cef6fb`，选第 11–30 页。第 16–17 页保留文字与连线，第 18–26 页目录宽屏并排、窄屏先左后右。 |
-| 双卡 OCR 分批 | [分批与重试测试](tests/test_parallel_scan.py) · [运行手册](docs/OPERATIONS.md) | 新 Advanced 作业按部署卡数分批，默认每批最多 16 页。两张 V100 实测第 11–30 页各领 10 页，按原页序合并。截图对应的旧项目 `52f98e9b` 以 16 + 4 完成，修订 `c9097f8b`。 |
+| 教材图组、双栏目录 | [第 16 页起的对照工作台](http://127.0.0.1:18088/?job=9f01b1be-ab2b-45c2-b6b6-e7ad22e782e0&page=16) | 项目 `9f01b1be`，修订 `c9bbdc61`，选第 11–30 页。第 16–17 页保留文字与连线，第 18–26 页目录宽屏并排、窄屏先左后右。第 25 页左栏开头四项已经恢复为可重排目录。 |
+| 双卡 OCR 分批 | [分批与重试测试](tests/test_parallel_scan.py) · [运行手册](docs/OPERATIONS.md) | 新 Advanced 作业按部署卡数分批，默认每批最多 16 页。两张 V100 实测第 11–30 页各领 10 页，按原页序合并。截图对应的旧项目 `52f98e9b` 当时以 16 + 4 完成，本次交接读回其当前修订为 `03d7951c`。 |
 | 范围转换、页脚 | [第 10 页预览](http://127.0.0.1:18088/?job=e4a7eb48-d39b-4674-bf09-7b5391b26a69&page=10) | 项目 `e4a7eb48`，修订 `9e37be97`。BookIR 保存原书 566 页中的第 1–10 页，按原 PDF 页号定位。 |
 
-**教材待复核**　项目 `9f01b1be` 第 18 页块 `p18-3` 把「经济学十大原理」识别成「经济壮大原理」。第 25 页块 `p25-1` 把左栏开头四条目录识别为表格，目前按原图保留。两处已在当前修订读回，可从工作台对照原页。[第 18 页](http://127.0.0.1:18088/?job=9f01b1be-ab2b-45c2-b6b6-e7ad22e782e0&page=18) · [第 25 页](http://127.0.0.1:18088/?job=9f01b1be-ab2b-45c2-b6b6-e7ad22e782e0&page=25)
+**教材待复核**　项目 `9f01b1be` 第 18 页块 `p18-3` 把「经济学十大原理」识别成「经济壮大原理」。可从工作台对照原页。[第 18 页](http://127.0.0.1:18088/?job=9f01b1be-ab2b-45c2-b6b6-e7ad22e782e0&page=18)
 
 ## 接手时核对现场
 
@@ -38,6 +38,7 @@ docker ps --filter label=com.docker.compose.project=bookforge --format '{{.Names
 
 ## 最近验证与后续维护
 
-- 本次交接在当前工作树重跑 `.venv-workbench/bin/python -m unittest discover -s tests -q`，52 项通过。
+- 本次交接在当前工作树重跑 `.venv-workbench/bin/python -m unittest discover -s tests`，53 项通过。
 - 提取器 25、导出器 37 的已有全书复验覆盖 566 页，仅第 18–26 页 XHTML 变化，EPUBCheck 零错误、零警告。390 和 1440 px 浏览器验证及完整输出见本机 `.cache/workbench/toc-flow/`。正式版与原方案的差距见[架构对照](docs/ARCHITECTURE.md#与原始分享方案的对照)。
+- 提取器 26 在生成 BookIR 时，根据既有目录栏、条目和页码两列、邻近页码顺序和原图表格线核对 OCR 表格候选。第 25 页四项保留来源转为文字，宽窄屏都可编辑且页码在左栏末端对齐。活动项目复用原 OCR 批次，人工修正记录为空。566 页对照仅 `p25-1` 变化，EPUBCheck 零错误、零警告。在仓库根目录运行 `PYTHONPATH=. .venv-workbench/bin/python .cache/workbench/toc-table/check-live.py` 可对照修订和预览，完整全书验收结果见 `.cache/workbench/toc-table/full-verified.log`。[第 25 页](http://127.0.0.1:18088/?job=9f01b1be-ab2b-45c2-b6b6-e7ad22e782e0&page=25)
 - 后续交接在本页更新当前修订、待复核项和验证结果。逐次实验、旧修订与复现细节写入[交接历史](HANDOFF_HISTORY.md)。部署、浏览器验证与 Kindle 实机操作见[运行手册](docs/OPERATIONS.md)。
