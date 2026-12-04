@@ -317,6 +317,19 @@ class CoreAcceptance(unittest.TestCase):
             self.assertNotIn(number, [block.id for block in cleaned.pages[0].blocks])
             self.assertEqual(groups(cleaned), groups(original_order))
 
+    def test_single_margin_block_with_wrapped_definition(self):
+        def block(key, text, bbox):
+            return Block(id=key, kind="text", text=text, sources=[SourceRef(page=1, bbox=bbox)])
+
+        term = block("p1-2", "产权:  \n个人拥有并控制\n稀缺资源的能力。", (360, 90, 430, 124))
+        unmatched = block("p1-3", "其他术语：\n无对应正文。", (360, 150, 430, 180))
+        body = block("p1-1", "市场经济需要实施产权制度，以便个人可以拥有和控制稀缺资源。" * 3, (50, 75, 350, 190))
+        page = Page(number=1, width=460, height=650, rotation=0, blocks=[body, term, unmatched])
+        classify_margin_notes(page)
+        self.assertEqual([[b.text for b in g] for g in note_groups(page)], [[term.text]])
+        self.assertEqual(term.text, "产权:  \n个人拥有并控制\n稀缺资源的能力。")
+        self.assertEqual(body.bold_terms, ["产权"])
+
     def test_early_split_margin_note_requires_an_aligned_note_for_the_same_paragraph(self):
         def block(number, text, bbox):
             return Block(id=f"p1-{number}", kind="text", text=text,

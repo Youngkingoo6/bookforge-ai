@@ -123,7 +123,7 @@ def classify_margin_notes(page):
     body_vertical_slack = .0175 * page.height
     same_left_edge = .0102 * page.width
     for block in candidates:
-        match = re.fullmatch(r"([^\n：:]{2,22})[：:]([^\n]*)", block.text.strip())
+        match = re.fullmatch(r"([^\r\n：:]{2,22})[：:](.*)", block.text.strip(), re.DOTALL)
         x0, y0, x1, y1 = block.sources[0].bbox
         if not match or x1 - x0 > .22 * page.width:
             continue
