@@ -154,8 +154,6 @@ def _footer_roles(page, layout):
 
 def footer_row_numbers(page, rows, layout=LAYOUT):
     """Map complete footer rows to their printed page-number blocks."""
-    if layout.footer_alignment == "geometry" and layout.footer_number_position == "source":
-        return {}
     footers, numbers = _footer_roles(page, layout)
     candidates = footers | numbers
     found = {}
@@ -164,6 +162,13 @@ def footer_row_numbers(page, rows, layout=LAYOUT):
         if identifiers & footers and identifiers <= candidates:
             found[index] = identifiers & numbers
     return found
+
+
+def footer_block_ids(page, layout):
+    footers, _ = _footer_roles(page, layout)
+    for numbers in footer_row_numbers(page, page_structure(page, layout).rows, layout).values():
+        footers.update(numbers)
+    return footers
 
 
 def _overlapping_runs(blocks, boxes, axis, threshold):

@@ -4,6 +4,16 @@ import re
 
 from .ir import OmittedRegion
 
+PAGE_FOOTNOTE_TYPES = {"footnote", "page_footnote"}
+
+
+def _note_blocks(page):
+    # Older OCR revisions retain page-footnote proposals without an annotation flag.
+    boxes = [proposal.source.bbox for proposal in page.proposals if proposal.kind in PAGE_FOOTNOTE_TYPES]
+    return {block.id: block for block in page.blocks if block.annotation or (
+        block.text and not (block.caption_for or block.folio) and len(block.sources) == 1 and
+        any(all(abs(a - b) <= .001 for a, b in zip(block.sources[0].bbox, box)) for box in boxes)
+    )}
 
 def _position(block):
     x0, y0, _, _ = block.sources[0].bbox
@@ -21,8 +31,8 @@ def _definition(term, candidate, page, *, require_annotation=True):
             and -.003 * page.height <= next_y - end <= .0145 * page.height)
 
 
-def group_notes(page):
-    pending = sorted((block for block in page.blocks if block.annotation), key=_position)
+def group_notes(page, blocks=None):
+    pending = sorted((_note_blocks(page) if blocks is None else blocks).values(), key=_position)
     groups = []
     while pending:
         block = pending.pop(0)
@@ -39,9 +49,9 @@ def group_notes(page):
 
 def note_groups(page, structure=None):
     structure = page.structure if structure is None else structure
-    if structure is None:
-        return group_notes(page)
-    blocks = {block.id: block for block in page.blocks if block.annotation}
+    blocks = _note_blocks(page)
+    if structure is None or {key for group in structure.note_groups for key in group} != blocks.keys():
+        return group_notes(page, blocks)
     return [[blocks[identifier] for identifier in group] for group in structure.note_groups]
 
 

@@ -9,7 +9,8 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 from .extract import digest_file
 from .layout_settings import LAYOUT
 from .list_markers import LIST_MARKER
-from .scan_layout import PAGE_REFERENCE, footer_row_numbers, page_structure, relative_box, row_alignments
+from .notes import note_groups
+from .scan_layout import PAGE_REFERENCE, footer_block_ids, footer_row_numbers, page_structure, relative_box, row_alignments
 
 
 def _em(value):
@@ -30,6 +31,11 @@ def epub_style(layout=LAYOUT):
 .page-item {{ min-width: 0; box-sizing: border-box; overflow-wrap: anywhere; }}
 .page-item + .page-item {{ margin-top: {_em(layout.item_gap)}; }}
 .page-item > * {{ margin: 0; max-width: 100%; }}
+.page-notes {{ font-size: .82em; }}
+.page-notes .note-group {{ display: block; }}
+.page-notes .page-item, .page-notes .flow-text {{ display: inline; }}
+.page-notes .flow-text {{ font-size: 1em !important; white-space: normal; overflow-wrap: anywhere; }}
+.page-layout > * + .page-notes, .page-notes + .page-band {{ margin-top: {_em(layout.row_gap)}; }}
 .flow-text {{ white-space: pre-wrap; }}
 h1.flow-text {{ font-size: {_em(layout.heading_font_size)}; line-height: {layout.heading_line_height:g}; }}
 .page-band.toc-columns {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }}
@@ -160,7 +166,7 @@ def _element(block, layout, non_paragraph_regions, *, page_reference=False):
             f'alt="{_attr(alt)} · {block.sources[0].page}"/></figure>')
 
 
-def _page_layout(page, layout):
+def _page_bands(page, layout):
     blocks = {block.id: block for block in page.blocks}
     boxes = {identifier: relative_box(block, page) for identifier, block in blocks.items()}
     structure = page_structure(page, layout)
@@ -190,7 +196,32 @@ def _page_layout(page, layout):
             lanes.append(f'<div class="page-lane">{items}</div>')
         classes = "page-band toc-columns" if any(page_references.intersection(lane) for lane in row) else "page-band"
         bands.append(f'<div class="{classes}" data-align="{alignment}">{"".join(lanes)}</div>')
-    return f'<div class="page-layout">{"".join(bands)}</div>'
+    return "".join(bands)
+
+
+def _page_layout(page, layout):
+    notes = note_groups(page)
+    if not notes:
+        return f'<div class="page-layout">{_page_bands(page, layout)}</div>'
+
+    note_ids = {block.id for group in notes for block in group}
+    footers = footer_block_ids(page, layout) - note_ids
+    # Reflow body columns without letting margin positions split a paragraph or a lane.
+    body = [block for block in page.blocks if block.id not in note_ids and block.id not in footers]
+    footer = [block for block in page.blocks if block.id in footers]
+    groups = []
+    for group in notes:
+        items = []
+        for block in group:
+            if items and group[0].text and group[0].text.rstrip().endswith(":") and (block.text or "")[:1].isascii():
+                items.append(" ")
+            items.append(f'<div class="page-item">{_element(block, layout, set())}</div>')
+        groups.append(f'<div class="note-group">{"".join(items)}</div>')
+    content = _page_bands(page.model_copy(update={"blocks": body, "structure": None}), layout)
+    content += f'<div class="page-notes">{"".join(groups)}</div>'
+    if footer:
+        content += _page_bands(page.model_copy(update={"blocks": footer, "structure": None}), layout)
+    return f'<div class="page-layout">{content}</div>'
 
 
 def page_xhtml(book, page, *, layout=LAYOUT):

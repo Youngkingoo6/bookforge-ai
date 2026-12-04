@@ -24,8 +24,8 @@ from .notes import classify_margin_notes, edit_note, margin_number_ids
 from .review import delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "26"
-EXPORTER_VERSION = "37"
+EXTRACTOR_VERSION = "27"
+EXPORTER_VERSION = "38"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
     "font-weight": r"normal|bold|[1-9]00",
@@ -160,7 +160,8 @@ def prepare(source, workspace, *, rights, language="en", title=None, adapters=()
                         if any((block.reason or "").startswith("ocr_") for block in page.blocks):
                             if crops := survey_panel_crops(page):
                                 _apply_verified_crops(book, page, original[page.number - 1], assets, crops)
-                            classify_margin_notes(page)
+            for page in book.pages:
+                classify_margin_notes(page)
             keep = _assets(book)
             for asset in assets.iterdir():
                 if asset.name not in keep:

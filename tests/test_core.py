@@ -293,6 +293,10 @@ class CoreAcceptance(unittest.TestCase):
             self.assertEqual(groups(moved), [[term, definition], [first]])
             stored = read_revision(work, moved.revision)[0]
             self.assertEqual(stored.pages[0].structure.note_groups, [[term, definition], [first]])
+            notes = ET.fromstring(page_xhtml(stored, stored.pages[0])).find(".//*[@class='page-notes']")
+            lines = notes.findall("./*[@class='note-group']")
+            self.assertEqual([[node.get("id") for node in line.iter() if node.get("id")] for line in lines],
+                             [[term, definition], [first]])
             removed = revise(work, moved.revision, 1, note_action={"block": term, "action": "delete"}, manual=True)
             self.assertEqual(groups(removed), [[first]])
             self.assertEqual(len(removed.pages[0].omissions), 2)
@@ -985,11 +989,49 @@ class CoreAcceptance(unittest.TestCase):
             self.assertEqual(merged.text, leading.text + following.text)
             self.assertEqual(merged.sources, leading.sources + following.sources)
             xhtml = page_xhtml(book, book.pages[0])
-            self.assertNotIn('class="page-notes"', xhtml)
-            self.assertNotIn('class="printed-footer"', xhtml)
             dom = ET.fromstring(xhtml)
+            bands = dom.find(".//*[@class='page-layout']")
+            self.assertEqual(bands[-2].get("class"), "page-notes")
+            self.assertIsNotNone(bands[-2].find(".//*[@id='p1-4']"))
+            self.assertIsNotNone(bands[-1].find(".//*[@id='p1-5']"))
             for block in book.pages[0].blocks:
-                self.assertIsNotNone(dom.find(f".//*[@id='{block.id}']"))
+                self.assertEqual(len(dom.findall(f".//*[@id='{block.id}']")), 1)
+
+    def test_page_note_types_and_existing_ocr_revision(self):
+        with TemporaryDirectory() as tmp, pdf.open() as document:
+            original = document.new_page(width=440, height=520)
+            regions = [("text", (40, 100, 280, 140), "Body paragraph."),
+                       ("text", (310, 100, 410, 120), "A margin note."),
+                       ("footnotes", (40, 310, 200, 340), "Figure credit."),
+                       ("page_footnote", (40, 445, 290, 470), "* Original footnote.")]
+            proposals = [Proposal(engine="mineru", version="test", kind=kind, text=text,
+                                  source=SourceRef(page=1, bbox=box)) for kind, box, text in regions]
+            blocks = _scan_blocks(original, Path(tmp), proposals, [])
+            blocks[1].annotation = "margin"
+            self.assertEqual(blocks[-1].annotation, "footnote")
+            page = Page(number=1, width=440, height=520, rotation=0, blocks=blocks, proposals=proposals)
+            book = Book(title="Notes", rights="", language="en", revision="0"*64, source_sha256="0"*64, pages=[page])
+            for legacy in (False, True):
+                if legacy:
+                    blocks[-1].annotation = None
+                    page.structure = page_structure(page).model_copy(update={"note_groups": [["p1-2"]]})
+                dom = ET.fromstring(page_xhtml(book, page))
+                section = dom.find(".//*[@class='page-notes']")
+                self.assertEqual([n.get("id") for n in section.iter() if "id" in n.attrib], ["p1-2", "p1-4"])
+                self.assertEqual([n.get("id") for n in dom.iter() if n.tag.endswith("}p")],
+                                 ["p1-1", "p1-3", "p1-2", "p1-4"])
+
+    def test_native_small_marked_footnote(self):
+        with TemporaryDirectory() as tmp, pdf.open() as document:
+            root = Path(tmp)
+            page = document.new_page(width=440, height=520)
+            page.insert_text((40, 90), "An ordinary body paragraph.", fontsize=12)
+            page.insert_text((40, 440), "* Original page note.", fontsize=9)
+            page.insert_text((40, 490), "Copyright 2026", fontsize=9)
+            document.save(root / "original.pdf")
+            book = prepare(root / "original.pdf", root / "work", rights="Test fixture")
+            self.assertEqual([[block.text for block in group] for group in note_groups(book.pages[0])],
+                             [["* Original page note."]])
 
     def test_copy_restricted_pdf_is_rejected(self):
         with TemporaryDirectory() as tmp:

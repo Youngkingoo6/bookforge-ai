@@ -14,6 +14,7 @@ from .adapters import import_proposals
 from .geometry import SOURCE_CROP_PADDING, article_icon_matches, article_label
 from .ir import Asset, Block, Book, OutlineEntry, Page, SourceRef
 from .list_markers import format_list_markers
+from .notes import PAGE_FOOTNOTE_TYPES
 from .scan_layout import PAGE_REFERENCE, page_structure
 
 VISIBLE_TEXT = pdf.TEXTFLAGS_DICT & ~(pdf.TEXT_PRESERVE_IMAGES | pdf.TEXT_CID_FOR_UNKNOWN_UNICODE)
@@ -470,6 +471,8 @@ def _scan_blocks(page, assets, proposals, omissions, *, layout=settings.LAYOUT):
                 heading = proposal.kind in {"doc_title", "paragraph_title"}
                 block = {"kind": "heading" if heading else "text", "sources": [_source(page, rect)],
                          "text": value, "reason": "ocr_transcription_review"}
+                if proposal.kind in PAGE_FOOTNOTE_TYPES:
+                    block["annotation"] = "footnote"
                 if (proposal.kind == "text" and rect.width > page.rect.width * settings.SCAN_INDENT_MIN_WIDTH
                         and rect.height >= settings.SCAN_INDENT_MIN_HEIGHT):
                     if raster is None:
@@ -487,6 +490,8 @@ def _scan_blocks(page, assets, proposals, omissions, *, layout=settings.LAYOUT):
         kind = OCR_GRAPHICS.get(proposal.kind, "image")
         reason = f"ocr_{proposal.kind}_source_region" if proposal.kind in OCR_GRAPHICS else "ocr_region_needs_review"
         blocks.append({"kind": kind, "sources": [asset.source], "asset": asset, "reason": reason})
+        if proposal.kind in PAGE_FOOTNOTE_TYPES:
+            blocks[-1]["annotation"] = "footnote"
         if proposal.kind == "table" and (entries := _reference_table_rows(proposal.text)):
             reference_tables[f"p{page.number + 1}-{len(blocks)}"] = rect, entries
     if not blocks:
@@ -521,6 +526,9 @@ def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=Fal
     if partition is None:
         return _fallback(page, assets, "region_splits_native_text")
     remaining, parts = partition
+    body_sizes = [size for rect, value, size, _, _ in remaining
+                  if rect.y0 < .75 * page.rect.height and len(value.strip()) >= 12 and size < 18]
+    body_size = median(body_sizes) if body_sizes else 0
     for rect, value, size, group, superscript in remaining:
         if superscript:
             asset = _image(page, rect, assets, dpi=216)
@@ -528,8 +536,12 @@ def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=Fal
                                  "reason": "native_superscript_preserved_as_image"}))
             continue
         heading = " ".join(value.split()).casefold() in headings or size >= 18
-        parts.append((rect, {"kind": "heading" if heading else "text", "sources": [_source(page, rect)],
-                             "text": value, "group": None if heading else group}))
+        block = {"kind": "heading" if heading else "text", "sources": [_source(page, rect)],
+                 "text": value, "group": None if heading else group}
+        if (rect.y0 >= .75 * page.rect.height and size <= .9 * body_size
+                and re.match(r"^\s*[*†‡①-⑳]\s*\S", value)):
+            block["annotation"] = "footnote"
+        parts.append((rect, block))
     for item in page.get_image_info(xrefs=True):
         rect = pdf.Rect(item["bbox"])
         if not page.rect.contains(rect):
@@ -559,7 +571,7 @@ def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=Fal
     previous_rect = None
     for rect, block in ordered:
         group = block.pop("group", None)
-        if (group is not None and group == previous_group and previous_rect is not None
+        if (group is not None and group == previous_group and previous_rect is not None and not block.get("annotation")
                 and rect.y0 > previous_rect.y0 + layout.native_paragraph_line_offset * page.rect.height
                 and min(rect.x1, previous_rect.x1) > max(rect.x0, previous_rect.x0)):
             grouped[-1]["sources"].extend(block["sources"])
