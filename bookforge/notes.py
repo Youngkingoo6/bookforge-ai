@@ -111,6 +111,17 @@ def page_without_numeric_margin_notes(page, layout):
                                    "structure": None, "omissions": [*page.omissions, *removed]})
 
 
+def _note_precedes_body(term, bottom, body, headings, page):
+    left, top, _, _ = body.sources[0].bbox
+    gap = (top - bottom) / page.height
+    if gap <= .035:
+        return gap >= 0
+    return gap <= .065 and any(
+        term in heading.text and abs(heading.sources[0].bbox[0] - left) <= .0102 * page.width
+        and bottom <= heading.sources[0].bbox[1] < heading.sources[0].bbox[3] <= top for heading in headings
+    )
+
+
 def classify_margin_notes(page):
     """Relocate a narrow printed definition when matching prose runs beside it."""
     candidates = sorted((block for block in page.blocks if block.text and block.kind in ("text", "heading")
@@ -158,9 +169,10 @@ def classify_margin_notes(page):
     anchors = {}
     for block, _, _, body in matches:
         anchors.setdefault(body.id, []).append(block.sources[0].bbox[0])
+    headings = [block for block in candidates if block.kind == "heading"]
     for block, following, term, y1, beside in deferred:
         left = block.sources[0].bbox[0]
-        body = next((item for item in beside if 0 <= item.sources[0].bbox[1] - y1 <= .035 * page.height
+        body = next((item for item in beside if _note_precedes_body(term, y1, item, headings, page)
                      and any(abs(left - anchor) <= same_left_edge for anchor in anchors.get(item.id, ()))), None)
         if body is not None:
             matches.append((block, following, term, body))

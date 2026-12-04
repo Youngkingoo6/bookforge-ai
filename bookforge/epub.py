@@ -45,12 +45,12 @@ def epub_style(layout=LAYOUT):
 .page-layout > * + .page-notes, .page-notes + .page-band {{ margin-top: {_em(layout.row_gap)}; }}
 .flow-text {{ white-space: pre-wrap; }}
 h1.flow-text {{ font-size: {_em(layout.heading_font_size)}; line-height: {layout.heading_line_height:g}; }}
-.page-band.toc-columns {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }}
+.page-band.toc-columns, .page-band.text-columns {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }}
 .toc-line {{ display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: end; column-gap: .5em; }}
 .toc-label {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
 .toc-number {{ text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }}
 @media (max-width: 30em) {{
-  .page-band.toc-columns {{ grid-template-columns: minmax(0, 1fr); }}
+  .page-band.toc-columns, .page-band.text-columns {{ grid-template-columns: minmax(0, 1fr); }}
 }}
 figure img {{ display: block; max-width: 100%; height: auto; }}
 figure img.section-icon {{ max-height: {_em(layout.section_icon_display_height)}; width: auto; }}
@@ -182,11 +182,49 @@ def _element(block, layout, non_paragraph_regions, *, page_reference=False, figu
             f'alt="{_attr(alt)} · {block.sources[0].page}"/></figure>')
 
 
+def _confirmed_columns(rows, blocks, boxes):
+    """Join successive strips of one verified column group, including shorter last columns."""
+    pending = {}
+    output = []
+    for row in rows:
+        keys = [key for lane in row for key in lane]
+        if all(blocks[key].layout in ("column-left", "column-middle", "column-right") for key in keys):
+            for key in keys:
+                pending.setdefault(blocks[key].layout, []).append(key)
+        else:
+            if pending:
+                output.append(_ordered_columns(pending, boxes))
+                pending = {}
+            output.append(row)
+    if pending:
+        output.append(_ordered_columns(pending, boxes))
+    return output
+
+
+def _ordered_columns(columns, boxes):
+    return [sorted(columns[side], key=lambda key: (boxes[key][1], boxes[key][0]))
+            for side in ("column-left", "column-middle", "column-right") if side in columns]
+
+
+def _parallel_prose(row, blocks, boxes):
+    if len(row) != 2:
+        return False
+    if all(blocks[key].layout in ("column-left", "column-right") for lane in row for key in lane):
+        return True
+    for lane in row:
+        if any(not blocks[key].text or blocks[key].folio or blocks[key].annotation for key in lane):
+            return False
+        width = max(boxes[key][2] for key in lane) - min(boxes[key][0] for key in lane)
+        if not .28 <= width <= .52 or not any(len(blocks[key].text) >= 35 for key in lane):
+            return False
+    return True
+
+
 def _page_bands(page, layout):
     blocks = {block.id: block for block in page.blocks}
     boxes = {identifier: relative_box(block, page) for identifier, block in blocks.items()}
     structure = page_structure(page, layout)
-    rows = structure.rows
+    rows = _confirmed_columns(structure.rows, blocks, boxes)
     captions = figure_caption_links(page, rows, boxes, layout)
     picture_classes = dict.fromkeys(standalone_picture_ids(page), "standalone-picture")
     for key in captions.values():
@@ -226,6 +264,8 @@ def _page_bands(page, layout):
                 lane_style = f' style="width:{lane_width * page.width:.2f}pt"'
             lanes.append(f'<div class="{lane_class}"{lane_style}>{items}</div>')
         classes = "page-band toc-columns" if any(page_references.intersection(lane) for lane in row) else "page-band"
+        if classes == "page-band" and layout.prose_columns == "responsive" and _parallel_prose(row, blocks, boxes):
+            classes += " text-columns"
         if has_picture:
             classes += " with-picture"
         bands.append(f'<div class="{classes}" data-align="{alignment}">{"".join(lanes)}</div>')

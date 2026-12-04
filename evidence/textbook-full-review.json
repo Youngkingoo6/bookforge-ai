@@ -1,0 +1,120 @@
+{
+  "job": "5bad4e65-075c-42e2-9337-a9699dfe485a",
+  "revision": "613b4f74ad845e2592e1c638fc49ee55be949e3f8d3885efb2fa988734afa07f",
+  "source_sha256": "012c7f4180ec1f92478fc6fea01cb8919f9c40c885bb461068ecbeb371b00ce1",
+  "original_pages": 566,
+  "ocr_batches_reused": 36,
+  "review_source": "3223c5a4c1bee58594ed4ef51aec1b8bec8ad9bc74af81924200e4fd7b6d4df1",
+  "parent": "c91426a5ae23fe3ee89e1d11e4970a9ae8674511fcfd00b6214a9ac42dc64be9",
+  "pages_in_manifest": 447,
+  "source_bound_changes": {
+    "verified_crops": 176,
+    "retained_qr": 9,
+    "columns": 1664,
+    "term_grids": 1,
+    "numbers": 294,
+    "recovered_prose": 57,
+    "blank": 9,
+    "note_changes": 3,
+    "caption_links": 85,
+    "additional_composites": 10,
+    "split_margin_prefixes": 9,
+    "additional_surveys": 3,
+    "page_anchors": 7,
+    "signature": 1,
+    "source_transcriptions": 16,
+    "visually_recovered_fallbacks": 10,
+    "equation_groups": 1
+  },
+  "pages_excluded": [
+    28,
+    92,
+    94,
+    164,
+    220,
+    222,
+    302,
+    418,
+    482
+  ],
+  "toc_links": 369,
+  "counts": {
+    "xhtml_matches": 557,
+    "reflow_pages": 556,
+    "annotation_groups": 169,
+    "image_blocks": 525,
+    "crops_sha256": 191
+  },
+  "unique_image_assets": 525,
+  "preview_widths": [
+    344,
+    635
+  ],
+  "browser_checks": 1132,
+  "preview_before_narrow_at_344": [
+    64,
+    496
+  ],
+  "preview_after_horizontal_overflow": 0,
+  "preview_after_broken_images": 0,
+  "preview_after_narrow_prose": 0,
+  "pages_with_responsive_columns": 194,
+  "live_comparison_pages": [
+    64,
+    98,
+    437,
+    496,
+    533
+  ],
+  "live_window_widths": [
+    390,
+    1440
+  ],
+  "live_api_epub_comparisons": 20,
+  "retained_uncertain_source_regions": {},
+  "manual_line_deletion_page": 29,
+  "epubcheck": {
+    "fatal": 0,
+    "error": 0,
+    "warning": 0
+  },
+  "kindle_roundtrip": {
+    "navigation": 369,
+    "asserted_text_blocks": 5,
+    "figure_with_aspect_ratio": "p98-1"
+  },
+  "files": {
+    "book.azw3": "4e2ced8a399cc2a8249bd0912bbacead7bf2ef87ecc607c8e12cf20d0dd2fee3",
+    "book.epub": "a0ce9a6e36325691ab0ff9d939016d3613fc1188311da7ca2a4771dc2f854b69",
+    "calibre.txt": "4cff61eee467880ef89b8b3198b8369f5b9343dae30b78434caf84ffc7c9bba3",
+    "epubcheck.txt": "a0ccb9442db4808c4a4f1d51310a27603a09f8c0b0a35c49073cc63fb18fcb86"
+  },
+  "tests": 61,
+  "qr_readback": {
+    "panels": 72,
+    "source_decodable": 6,
+    "epub_decodable": 6,
+    "same_payload": 6,
+    "source_only": [],
+    "epub_only": []
+  },
+  "embedded_asset_classes": {
+    "source_crop": 191,
+    "ocr_image": 171,
+    "table_image": 64,
+    "formula_image": 52,
+    "chart_image": 33,
+    "connected_diagram": 13,
+    "cover": 1
+  },
+  "source_crop_notes": {
+    "signature_pdf_page": 7,
+    "grouped_equation_pdf_page": 72,
+    "expert_survey_examples": [
+      86,
+      146,
+      236
+    ],
+    "composite_example": 98
+  }
+}

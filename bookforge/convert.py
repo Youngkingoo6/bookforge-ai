@@ -24,8 +24,8 @@ from .notes import classify_margin_notes, edit_note, margin_number_ids, page_wit
 from .review import delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "31"
-EXPORTER_VERSION = "44"
+EXTRACTOR_VERSION = "32"
+EXPORTER_VERSION = "45"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
     "font-weight": r"normal|bold|[1-9]00",
@@ -595,6 +595,8 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
                         changes[str(page.number)] = result
             if outline is not None:
                 targets = {block.id: block.sources[0] for page in book.pages for block in page.blocks if not page.excluded}
+                targets.update({f"page-{page.number}": SourceRef(page=page.number, bbox=(0, 0, page.width, page.height))
+                                for page in book.pages if not page.excluded})
                 try:
                     entries = [OutlineEntry(level=item["level"], title=item["title"],
                                             target=item["target"], source=targets[item["target"]]) for item in outline]

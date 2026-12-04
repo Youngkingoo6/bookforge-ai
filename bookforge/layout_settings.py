@@ -53,6 +53,9 @@ class LayoutSettings(BaseModel):
     center_margin_difference: float = _rule(
         .05, "居中留白差", "左右留白之差在此比例内时居中，否则靠向留白较小的一侧，占原页宽度。",
         "行列与对齐", "%", maximum=1)
+    prose_columns: Literal["responsive", "source"] = _choice(
+        "responsive", "双栏正文与习题", "双栏长文在宽屏等宽并排，在窄屏先读完左栏，再读右栏。",
+        "行列与对齐", {"responsive": "窄屏顺序阅读", "source": "并排显示"})
     footer_alignment: Literal["right", "geometry"] = _choice(
         "right", "页脚对齐", "识别为页脚的整行向右对齐，与页脚同排的页码一起移动。",
         "行列与对齐", {"right": "右对齐", "geometry": "按通用对齐规则"})

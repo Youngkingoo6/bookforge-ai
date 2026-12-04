@@ -360,6 +360,37 @@ class CoreAcceptance(unittest.TestCase):
                                      for group in note_groups(page)), expected)
                 self.assertEqual("比例税" in (body.bold_terms or ()), expected)
 
+    def test_heading_between_margin_definition_and_its_body(self):
+        def block(index, text, bbox, kind="text"):
+            return Block(id=f"p1-{index}", kind=kind, text=text, sources=[SourceRef(page=1, bbox=bbox)])
+
+        first = block(1, "收入效应:", (30, 120, 67, 128))
+        definition = block(2, "原页保留的第一条释义。", (30, 129, 105, 150))
+        second = block(3, "替代效应:原页保留的第二条释义。", (30, 173, 105, 209))
+        heading = block(4, "收入效应与替代效应", (116, 155, 261, 169), "heading")
+        body = block(5, "以下段落同时讨论收入效应与替代效应。" * 4, (116, 178, 418, 239))
+        page = Page(number=1, width=460, height=700, rotation=0, blocks=[first, definition, second, heading, body])
+        classify_margin_notes(page)
+        self.assertEqual([[b.id for b in group] for group in note_groups(page)], [[first.id, definition.id], [second.id]])
+
+    def test_verified_columns_keep_left_continuation_before_right_column(self):
+        def block(index, side, bbox):
+            return Block(id=f"p1-{index}", kind="text", text="习题", layout=side,
+                         sources=[SourceRef(page=1, bbox=bbox)])
+
+        blocks = [block(1, "column-left", (20, 20, 197, 40)), block(2, "column-right", (230, 20, 410, 40)),
+                  block(3, "column-left", (20, 48, 197, 70)), block(4, None, (30, 85, 300, 105))]
+        page = Page(number=1, width=440, height=600, rotation=0, blocks=blocks)
+        book = Book(revision="0" * 64, source_sha256="1" * 64, title="双栏测试", language="zh",
+                    rights="Original test fixture", pages=[page])
+        dom = ET.fromstring(page_xhtml(book, page))
+        band = dom.find(".//*[@class='page-band text-columns']")
+        self.assertEqual([[node.get("id") for node in lane.iter() if node.get("id")] for lane in band],
+                         [["p1-1", "p1-3"], ["p1-2"]])
+        self.assertIsNone(band.find(".//*[@id='p1-4']"))
+        source = LAYOUT.model_copy(update={"prose_columns": "source"})
+        self.assertNotIn("text-columns", page_xhtml(book, page, layout=source))
+
     def test_scanned_article_reads_each_column_before_full_width_discussion(self):
         def block(number, text, bbox, **props):
             kind = props.pop("kind", "text")
