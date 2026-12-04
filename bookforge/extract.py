@@ -454,12 +454,16 @@ def _scan_blocks(page, assets, proposals, omissions, *, layout=settings.LAYOUT):
             (diagram & rect).get_area() >= .85 * rect.get_area() for diagram in linked_diagrams.values()
         ):
             continue
-        if proposal.text.strip().casefold() == "news" and index + 1 < len(regions):
+        if layout.section_icon_recovery == "enabled" and index + 1 < len(regions):
             label_box, label = regions[index + 1]
-            if article_label(label.text) and article_icon_matches(rect, label_box, page.rect.width, page.rect.height):
+            news_icon = proposal.text.strip().casefold() == "news" and article_label(label.text)
+            reference_icon = (proposal.kind == "header" and proposal.text.strip() == "图"
+                              and label.text.strip() == "参考资料" and .7 <= rect.width / rect.height <= 1.4
+                              and rect.height >= 1.5 * label_box.height)
+            if (news_icon or reference_icon) and article_icon_matches(rect, label_box, page.rect.width, page.rect.height, layout):
                 asset = _image(page, _padded(rect, page), assets, dpi=180)
                 blocks.append({"kind": "image", "sources": [asset.source], "asset": asset,
-                               "reason": "ocr_image_source_region"})
+                               "reason": "ocr_image_source_region", "layout": "section-icon"})
                 continue
         if proposal.kind in OCR_TEXT:
             if proposal.kind not in {"captions", "footnotes"} and any(

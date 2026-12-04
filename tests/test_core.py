@@ -427,6 +427,18 @@ class CoreAcceptance(unittest.TestCase):
             row = ET.fromstring(page_xhtml(book, page)).find(".//*[@class='page-band']")
             self.assertIsNotNone(row[0].find(".//{*}img"))
             self.assertEqual(row[-1][0][0].text, "A separate example")
+            for values in ({"section_icon_recovery": "disabled"}, {"section_icon_gap": .001},
+                           {"section_icon_width": .01}, {"section_icon_height": .01}):
+                layout = LAYOUT.model_copy(update=values)
+                self.assertNotEqual(layout.extraction_values(), LAYOUT.extraction_values())
+                self.assertEqual(_scan_blocks(original, Path(tmp), candidates, [], layout=layout)[0].text, "NEWS")
+
+            candidates[0].text = "图"
+            candidates[1].text = "参考资料"
+            icon, label, _ = _scan_blocks(original, Path(tmp), candidates, [])
+            self.assertEqual((icon.layout, icon.kind, label.text), ("section-icon", "image", "参考资料"))
+            candidates[0].kind = "text"
+            self.assertEqual(_scan_blocks(original, Path(tmp), candidates, [])[0].text, "图")
 
     def test_row_alignment_uses_page_edges_after_grouping(self):
         cases = [((147, 561), 4, "left"), ((111, 919), 4, "center"), ((150, 900), 4, "center"),

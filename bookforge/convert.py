@@ -24,7 +24,7 @@ from .notes import classify_margin_notes, edit_note, margin_number_ids, page_wit
 from .review import delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "29"
+EXTRACTOR_VERSION = "30"
 EXPORTER_VERSION = "43"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
@@ -119,7 +119,7 @@ def prepare(source, workspace, *, rights, language="en", title=None, adapters=()
     fingerprints = [(engine, digest_file(path)) for engine, path in sidecars]
     label = title or source.stem
     selection = (page_ranges,) if page_ranges else ()
-    revision = _key("extract", EXTRACTOR_VERSION, layout.grouping_values(), layout.native_order_values(),
+    revision = _key("extract", EXTRACTOR_VERSION, layout.grouping_values(), layout.extraction_values(),
                     pdf.pymupdf_version, source_hash,
                     title, label, language, rights, fingerprints, prefer_ocr, preserve_table_images, *selection)
     with _lock(workspace):

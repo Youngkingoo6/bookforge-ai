@@ -137,6 +137,17 @@ class LayoutSettings(BaseModel):
         .35, "列内间距", "同一列内相邻两个内容块之间的样式间距。",
         "页面间距", "em")
 
+    section_icon_recovery: Literal["enabled", "disabled"] = _choice(
+        "enabled", "栏目标志保留原图", "转换时校正栏目名左侧被识别为 NEWS 的标志，以及「参考资料」左侧被识别为「图」的页眉图标。",
+        "下次转换 · 栏目标志", {"enabled": "保留标志原图", "disabled": "沿用 OCR 结果"})
+    section_icon_gap: float = _rule(
+        .04, "标志与栏目名最大间距", "标志与右侧栏目名须在同一行。间距按原页宽度计算。",
+        "下次转换 · 栏目标志", "%", maximum=1)
+    section_icon_width: float = _rule(
+        .12, "标志最大宽度", "候选图标宽度占原页宽度的上限。", "下次转换 · 栏目标志", "%", maximum=1)
+    section_icon_height: float = _rule(
+        .08, "标志最大高度", "候选图标高度占原页高度的上限。", "下次转换 · 栏目标志", "%", maximum=1)
+
     native_row_overlap: float = _rule(
         .0043, "原生文字纵向交叠", "提取原生文字时，左右块纵向交叠须超过此比例，占原页高度。",
         "下次转换 · 原生 PDF 阅读顺序", "%", maximum=1)
@@ -150,8 +161,11 @@ class LayoutSettings(BaseModel):
     def grouping_values(self):
         return self.model_dump(include={"row_overlap", "column_overlap", "column_continuation_gap", "footer_region_start"})
 
-    def native_order_values(self):
-        return self.model_dump(include={"native_row_overlap", "native_column_gutter", "native_paragraph_line_offset"})
+    def extraction_values(self):
+        return self.model_dump(include={
+            "native_row_overlap", "native_column_gutter", "native_paragraph_line_offset",
+            "section_icon_recovery", "section_icon_gap", "section_icon_width", "section_icon_height",
+        })
 
 
 LAYOUT = LayoutSettings()

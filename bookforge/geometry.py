@@ -1,5 +1,6 @@
 """Coordinate checks shared by scan extraction and EPUB layout."""
 
+from .layout_settings import LAYOUT
 
 SOURCE_CROP_PADDING = 1.5
 
@@ -17,7 +18,8 @@ def article_label(text):
     return label in {"新闻摘录", "案例研究", "newsexcerpt", "newsexcerpts", "casestudy", "casestudies"}
 
 
-def article_icon_matches(icon, label, width, height):
+def article_icon_matches(icon, label, width, height, layout=LAYOUT):
     gap = same_row_gap(icon, label, width)
-    return (gap is not None and gap <= .04 and icon[2] - icon[0] <= .12 * width
-            and icon[3] - icon[1] <= .08 * height)
+    return (gap is not None and gap <= layout.section_icon_gap
+            and icon[2] - icon[0] <= layout.section_icon_width * width
+            and icon[3] - icon[1] <= layout.section_icon_height * height)
