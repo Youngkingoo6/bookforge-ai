@@ -430,7 +430,6 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
   correctedBlocks: ReadonlySet<string>; draft: TextDraft | null; onEdit: (block: string, text: string) => void; busy: boolean
   outlineTarget: string; onOutlineJump: () => void
 }) {
-  const observer = useRef<ResizeObserver | null>(null)
   const editCaret = useRef<number | null>(null)
   const editing = useRef<{ element: HTMLElement; originalText: string | null } | null>(null)
   const [initialSource] = useState(source)
@@ -447,7 +446,27 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
   const editingBlock = draft?.block
   const selector = `[id^="p${page}-"]`
   const assets = `/api/jobs/${encodeURIComponent(job)}/assets/`
-  useEffect(() => () => observer.current?.disconnect(), [])
+  useLayoutEffect(() => {
+    const view = frameDocument?.defaultView
+    const frame = view?.frameElement as HTMLIFrameElement | null
+    if (!frameDocument || !view || !frame) return
+    const body = frameDocument.body
+    const footer = body.querySelector('.page-layout[data-footer-placement] > [data-footer-start]')
+    const fit = () => {
+      const style = view.getComputedStyle(body)
+      // The parent can stretch the iframe beside the original PDF. Only its
+      // intrinsic content height belongs in the iframe's requested size.
+      const freeSpace = footer ? parseFloat(view.getComputedStyle(footer).marginTop) || 0 : 0
+      const height = Math.ceil(body.getBoundingClientRect().height - freeSpace
+        + parseFloat(style.marginTop) + parseFloat(style.marginBottom))
+      frame.style.height = `${height}px`
+    }
+    const observer = new ResizeObserver(fit)
+    observer.observe(body)
+    if (footer) for (const band of footer.parentElement!.children) observer.observe(band)
+    fit()
+    return () => observer.disconnect()
+  }, [frameDocument, bodyVersion, reviewHost])
 
   useLayoutEffect(() => {
     if (!frameDocument || appliedSource.current === source) return
@@ -621,23 +640,8 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
     .replaceAll('src="assets/', `src="${assets}`)
   return <><iframe className="ebook-reader" title={`EPUB 流式内容 · 第 ${page} 页`}
     sandbox="allow-same-origin" referrerPolicy="no-referrer" srcDoc={srcDoc} onLoad={event => {
-      observer.current?.disconnect()
-      const frame = event.currentTarget
-      const document = frame.contentDocument
-      const body = document?.body
-      const view = frame.contentWindow
-      if (!document || !body || !view) return
-      const fit = () => {
-        const style = view.getComputedStyle(body)
-        const height = Math.ceil(body.getBoundingClientRect().height
-          + parseFloat(style.marginTop) + parseFloat(style.marginBottom))
-        frame.style.height = `${height}px`
-      }
-      observer.current = new ResizeObserver(fit)
-      observer.current.observe(body)
-      fit()
       appliedSource.current = initialSource
-      setFrameDocument(document)
+      setFrameDocument(event.currentTarget.contentDocument)
     }} />
     {reviewHost && reviewControls && createPortal(reviewControls, reviewHost)}
   </>

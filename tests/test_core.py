@@ -185,6 +185,31 @@ class CoreAcceptance(unittest.TestCase):
         page.blocks.insert(2, text_block(8, (220, 147, 310, 174), "Unrelated overlapping text"))
         self.assertEqual(survey_panel_crops(page), [])
 
+    def test_tall_survey_gets_its_own_row_without_resizing_other_illustrations(self):
+        for label, height, mode, dedicated in [
+                ("专家看法　市场调查", 400, "reading_width", True), ("专家看法", 400, "columns", False),
+                ("专家看法", 140, "reading_width", False), ("扫码答题", 400, "reading_width", False)]:
+            with self.subTest(label=label, height=height, mode=mode):
+                source = SourceRef(page=1, bbox=(240, 60, 435, 60 + height))
+                image = Block(id="p1-2", kind="image", sources=[source], reason="verified_source_region",
+                              label=label, asset=Asset(sha256="0" * 64, media_type="image/png",
+                                                      source=source, method="render"))
+                text = Block(id="p1-1", kind="text", text="Adjacent prose with a line",
+                             sources=[SourceRef(page=1, bbox=(40, 60, 230, 450))])
+                continuation = Block(id="p1-3", kind="text", text="continuing below the panel.",
+                                     sources=[SourceRef(page=1, bbox=(40, 461, 400, 472))])
+                page = Page(number=1, width=475, height=700, rotation=0, blocks=[text, image, continuation])
+                book = Book(revision="0"*64, source_sha256="1"*64, title="Survey", language="en",
+                            rights="test", pages=[page])
+                root = ET.fromstring(page_xhtml(book, page, layout=LAYOUT.model_copy(update={"tall_survey_panels": mode})))
+                panel = root.find(".//*[@class='page-band survey-panel-row']")
+                self.assertEqual(panel is not None, dedicated)
+                if dedicated:
+                    self.assertEqual([e.get("id") for e in panel.iter() if e.get("id")], [image.id])
+                    self.assertEqual([e.get("id") for e in root.iter() if (e.get("id") or "").startswith("p1-")],
+                                     [text.id, continuation.id, image.id])
+                self.assertEqual(len(root.findall(".//*[@id='p1-2']")), 1)
+
     def test_unreadable_ocr_uses_source_pixels_and_omits_only_solid_regions(self):
         with TemporaryDirectory() as tmp, pdf.open() as document:
             assets = Path(tmp)
@@ -973,6 +998,10 @@ class CoreAcceptance(unittest.TestCase):
                     rows = ET.fromstring(page_xhtml(book, page, layout=layout)).findall(".//*[@class='page-band']")
                     self.assertEqual([row.get("data-align") for row in rows], ["left", "left", "left", expected])
                     self.assertEqual([lane[0][0].get("id") for lane in rows[-1]], order)
+                    self.assertEqual([row for row in rows if "data-footer-start" in row.attrib], [rows[-1]])
+        flow = ET.fromstring(page_xhtml(book, page, layout=LAYOUT.model_copy(update={"footer_placement": "flow"})))
+        self.assertIsNone(flow.find(".//*[@data-footer-placement]"))
+        self.assertIsNone(flow.find(".//*[@data-footer-start]"))
         self.assertEqual(page_structure(page).rows[-1], [["p1-5"], ["p1-6"]])
 
     def test_indent_modes_and_body_style_use_same_existing_book(self):

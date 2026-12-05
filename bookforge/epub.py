@@ -44,6 +44,11 @@ def epub_style(layout=LAYOUT):
 .page-notes .page-item, .page-notes .flow-text {{ display: inline; }}
 .page-notes .flow-text {{ font-size: 1em !important; white-space: {"normal" if layout.note_wrap == "auto" else "pre-wrap"}; overflow-wrap: anywhere; }}
 .page-layout > * + .page-notes, .page-notes + .page-band {{ margin-top: {_em(layout.row_gap)}; }}
+.page-layout[data-footer-placement="bottom"] {{ display: flex; flex-direction: column; min-height: 100vh; box-sizing: border-box; }}
+.page-layout > [data-footer-start] {{ margin-top: auto; }}
+.page-layout > * + [data-footer-start] {{ margin-top: auto; padding-top: {_em(layout.row_gap)}; }}
+.survey-panel-row > .page-lane {{ width: 100%; }}
+.survey-panel-row img {{ margin-inline: auto; }}
 .flow-text {{ white-space: pre-wrap; }}
 h1.flow-text {{ font-size: {_em(layout.heading_font_size)}; line-height: {layout.heading_line_height:g}; }}
 .page-band.toc-columns, .page-band.text-columns {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }}
@@ -265,6 +270,45 @@ def _parallel_prose(row, blocks, boxes):
     return True
 
 
+def _is_tall_survey(block, box):
+    return (block.kind == "image" and block.reason in ("verified_source_region", "review_source_region")
+            and (block.label or "").startswith("专家看法") and box[3] - box[1] >= .5)
+
+
+def _survey_panel_rows(rows, panels, blocks, boxes):
+    """Keep lane order while giving each qualifying survey a complete reading line."""
+    result = []
+    for row in rows:
+        adjacent = []
+        for lane in row:
+            if len(lane) == 1 and lane[0] in panels:
+                if adjacent:
+                    result.append(adjacent)
+                    adjacent = []
+                result.append([lane])
+            else:
+                adjacent.append(lane)
+        if adjacent:
+            result.append(adjacent)
+    # A printed sentence may widen to a full line just below the survey.
+    # Keep that continuation with its paragraph before displaying the tall image.
+    for index in range(1, len(result) - 1):
+        previous, panel, following = result[index - 1:index + 2]
+        if (len(panel) != 1 or panel[0][0] not in panels or len(previous) != 1
+                or len(following) != 1 or len(following[0]) != 1):
+            continue
+        last, first = blocks[previous[0][-1]], blocks[following[0][0]]
+        if (last.kind != "text" or first.kind != "text" or not last.text or not first.text
+                or first.first_line_indent or first.folio or first.annotation or first.caption_for
+                or re.search(r"[。！？.!?：:][”’」』）)]*$", last.text.rstrip())):
+            continue
+        left, _, right, bottom = boxes[last.id]
+        x0, top, x1, _ = boxes[first.id]
+        if abs(x0 - left) <= .01 and 0 <= top - bottom <= .018 and right <= boxes[panel[0][0]][0] < x1:
+            result[index:index + 2] = [following, panel]
+    return result
+
+
 def _page_bands(page, layout):
     blocks = {block.id: block for block in page.blocks}
     boxes = {identifier: relative_box(block, page) for identifier, block in blocks.items()}
@@ -272,13 +316,27 @@ def _page_bands(page, layout):
     concept_labels = _concept_column_labels(structure.rows, blocks, boxes)
     rows = _confirmed_columns(structure.rows, blocks, boxes, concept_labels)
     captions = figure_caption_links(page, rows, boxes, layout)
+    panels = set()
+    if layout.tall_survey_panels == "reading_width":
+        for row in rows:
+            if len(row) > 1 and any(blocks[key].text for lane in row for key in lane):
+                panels.update(lane[0] for lane in row if len(lane) == 1
+                              and _is_tall_survey(blocks[lane[0]], boxes[lane[0]]))
+        if panels:
+            rows = _survey_panel_rows(rows, panels, blocks, boxes)
     picture_classes = dict.fromkeys(standalone_picture_ids(page), "standalone-picture")
     for key in captions.values():
         if key in blocks and blocks[key].kind in ("image", "vector"):
             picture_classes[key] = "captioned-picture"
+    for key in panels:
+        picture_classes.pop(key, None)
     page_references = set(structure.page_references)
     alignments = row_alignments(rows, boxes, {block.id for block in page.blocks if block.kind == "text"}, layout)
     footer_rows = footer_row_numbers(page, rows, layout)
+    footer_start = len(rows)
+    if layout.footer_placement == "bottom":
+        while footer_start - 1 in footer_rows:
+            footer_start -= 1
     non_paragraph_regions = set()
     if layout.indent_mode == "fixed":
         non_paragraph_regions = {proposal.source.bbox for proposal in page.proposals if proposal.kind != "text"}
@@ -316,15 +374,14 @@ def _page_bands(page, layout):
             classes += " text-columns"
         if has_picture:
             classes += " with-picture"
-        bands.append(f'<div class="{classes}" data-align="{alignment}">{"".join(lanes)}</div>')
-    return "".join(bands)
+        if row[0][0] in panels:
+            classes += " survey-panel-row"
+        dock = ' data-footer-start=""' if index == footer_start else ""
+        bands.append(f'<div class="{classes}" data-align="{alignment}"{dock}>{"".join(lanes)}</div>')
+    return "".join(bands), footer_start < len(rows)
 
 
-def _page_layout(page, layout):
-    notes = note_groups(page)
-    if not notes:
-        return f'<div class="page-layout">{_page_bands(page, layout)}</div>'
-
+def _bands_with_notes(page, layout, notes):
     note_ids = {block.id for group in notes for block in group}
     footers = footer_block_ids(page, layout) - note_ids
     # Reflow body columns without letting margin positions split a paragraph or a lane.
@@ -338,12 +395,19 @@ def _page_layout(page, layout):
                 items.append(" ")
             items.append(f'<div class="page-item">{_element(block, layout, set())}</div>')
         groups.append(f'<div class="note-group">{"".join(items)}</div>')
-    content = _page_bands(page.model_copy(update={"blocks": body, "structure": None}), layout)
+    content, _ = _page_bands(page.model_copy(update={"blocks": body, "structure": None}), layout)
     separator = " " if layout.note_flow == "continuous" else ""
     note_html = f'<div class="page-notes">{separator.join(groups)}</div>'
-    footer_html = _page_bands(page.model_copy(update={"blocks": footer, "structure": None}), layout) if footer else ""
+    footer_html, docked = _page_bands(page.model_copy(update={"blocks": footer, "structure": None}), layout) if footer else ("", False)
     content += note_html + footer_html if layout.note_position == "before_footer" else footer_html + note_html
-    return f'<div class="page-layout">{content}</div>'
+    return content, docked
+
+
+def _page_layout(page, layout):
+    notes = note_groups(page)
+    content, docked = _bands_with_notes(page, layout, notes) if notes else _page_bands(page, layout)
+    placement = ' data-footer-placement="bottom"' if docked else ""
+    return f'<div class="page-layout"{placement}>{content}</div>'
 
 
 def page_xhtml(book, page, *, layout=LAYOUT):

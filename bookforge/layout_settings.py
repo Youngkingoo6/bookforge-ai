@@ -62,6 +62,9 @@ class LayoutSettings(BaseModel):
     footer_alignment: Literal["right", "geometry"] = _choice(
         "right", "页脚对齐", "识别为页脚的整行向右对齐，与页脚同排的页码一起移动。",
         "行列与对齐", {"right": "右对齐", "geometry": "按通用对齐规则"})
+    footer_placement: Literal["bottom", "flow"] = _choice(
+        "bottom", "印刷页脚位置", "短页利用剩余高度将页脚排在页底；长页随内容延长。",
+        "行列与对齐", {"bottom": "贴齐页底", "flow": "紧接内容"})
     footer_number_position: Literal["last", "source"] = _choice(
         "last", "页脚页码位置", "选择将同排的印刷页码放到页脚文字之后，或沿用原 PDF 的顺序。",
         "行列与对齐", {"last": "页脚文字之后", "source": "原 PDF 顺序"})
@@ -94,6 +97,9 @@ class LayoutSettings(BaseModel):
     captioned_image_size: Literal["source", "intrinsic", "fit"] = _choice(
         "source", "插图与二维码尺寸", "带图注的插图、独立插图和二维码共用此设置。默认按原 PDF 图框宽度显示，栏宽不足时等比缩小。",
         "插图与图注", {"source": "按原 PDF 尺寸", "intrinsic": "按原图像素", "fit": "适应栏宽"})
+    tall_survey_panels: Literal["reading_width", "columns"] = _choice(
+        "reading_width", "高幅专家调查图", "与正文并排、占原页高度至少一半的专家调查图可独占一行，按比例显示。",
+        "插图与图注", {"reading_width": "独占阅读行", "columns": "沿用原栏位"})
 
     shared_left_tolerance: float = _rule(
         .005, "共享左边界误差", "连续文字行的最左与最右起始位置之差，占原页宽度。",
