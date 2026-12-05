@@ -144,7 +144,7 @@ class LayoutSettings(BaseModel):
         "页面间距", "em")
 
     unreadable_region: Literal["omit_solid", "keep_all"] = _choice(
-        "omit_solid", "未识别文字的区域", "OCR 返回 No text、空文字或无法可靠转录时，按原 PDF 的识别框保留原图。"
+        "omit_solid", "未识别文字的区域", "OCR 返回 No text、图中无可辨认文字的识别说明、空结果或不可靠转录时，按原 PDF 的识别框保留原图。"
         "默认只省略像素颜色完全一致的区域。",
         "下次转换 · OCR 原图回退", {"omit_solid": "保留原图，省略纯色块", "keep_all": "保留原图，包括纯色块"})
 

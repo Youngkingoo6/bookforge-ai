@@ -10,7 +10,7 @@ import re
 import pymupdf as pdf
 
 from . import layout_settings as settings
-from .adapters import import_proposals
+from .adapters import import_proposals, unreadable_ocr_text
 from .geometry import SOURCE_CROP_PADDING, article_icon_matches, article_label
 from .ir import Asset, Block, Book, OutlineEntry, Page, SourceRef
 from .list_markers import format_list_markers
@@ -22,7 +22,6 @@ ALLOWED_TEXT = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0
 UNRELIABLE = re.compile(r"[\ufffd\ue000-\uf8ff]|\(cid:\d+\)")
 OCR_TEXT = {"text", "doc_title", "paragraph_title", "header", "footer", "page_number", "captions",
             "footnotes", "footnote", "list", "reference", "quote", "aside_text", "page_footnote", "ref_text", "index"}
-NO_TEXT_LINE = re.compile(r"no\s+text|\[\s*no\s+text\s*\]", re.I)
 OCR_GRAPHICS = {"chart": "image", "image": "image", "table": "table", "formula": "formula"}
 DIAGRAM_INK = bytes(int(level < 180) for level in range(256))
 DIAGRAM_PAPER = bytes(int(level >= 218) for level in range(256))
@@ -243,11 +242,6 @@ def _scan_indent(raster, bounds, page):
             and typical_height * settings.SCAN_INDENT_MIN_SHIFT <= delta <= typical_height * settings.SCAN_INDENT_MAX_SHIFT):
         return round(delta / typical_height * settings.SCAN_INDENT_EM_FACTOR, 1)
     return None
-
-
-def unreadable_ocr_text(text):
-    # Some engines report a missing transcription as a standalone line in a larger box.
-    return not text.strip() or any(NO_TEXT_LINE.fullmatch(line.strip()) for line in text.splitlines())
 
 
 def scan_text(proposal, page_width, *, source_page=None):

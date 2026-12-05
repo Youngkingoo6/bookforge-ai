@@ -20,9 +20,18 @@ def verify(job_dir, bundle_dir, settings):
     book, _ = read_revision(job_dir, bundle["revision"])
     review = json.loads((job_dir / "whole-book-review.json").read_bytes())
     history = review_chain(job_dir, book.revision)
-    # A rescan can adopt new OCR pages on top of the reviewed edition.
-    while history and "scan_revision" in history[-1]:
-        history.pop()
+    # Follow subsequent rescans and source-bound replacement crops back to the batch review.
+    crops_by_page = {int(number): {crop["block"]: crop for crop in patch.get("source_crops", [])}
+                     for number, patch in review["patch"].items()}
+    followups = []
+    while history and ("scan_revision" in history[-1] or history[-1].get("source_crops")):
+        followups.append(history.pop())
+    for record in reversed(followups):
+        for crop in record.get("source_crops", ()):
+            if not crop.get("block") or not crop.get("bbox"):
+                raise ValueError("Cannot verify a later crop without its target and PDF rectangle")
+            page_crops = crops_by_page.setdefault(record["page"], {})
+            page_crops[crop["block"]] = {**page_crops.get(crop["block"], {}), **crop}
     if review["source"] != book.source_sha256 or not history or review["parent"] != history[-1]["parent"]:
         raise ValueError("Review does not correspond to the original PDF and parent revision")
     pages = {}
@@ -50,9 +59,9 @@ def verify(job_dir, bundle_dir, settings):
             pages[name] = set(identifiers)
             if len(identifiers) != len(pages[name]):
                 raise ValueError(f"Duplicate anchor: {name}")
-            for crop in review["patch"].get(str(page.number), {}).get("source_crops", []):
+            for crop in crops_by_page.get(page.number, {}).values():
                 img = doc.find(f".//*[@id='{crop['block']}']/{{*}}img")
-                if img is None or pages[name].intersection(crop["cover"]):
+                if img is None or pages[name].intersection(crop.get("cover", ())):
                     raise ValueError(f"Invalid source crop in {name}: {crop['block']}")
                 pix = original[page.number - 1].get_pixmap(
                     clip=pdf.Rect(crop["bbox"]), dpi=216, colorspace=pdf.csRGB, alpha=False)

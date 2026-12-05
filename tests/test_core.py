@@ -236,6 +236,33 @@ class CoreAcceptance(unittest.TestCase):
             self.assertEqual(ir.blocks[0].asset, blocks[0].asset)
             self.assertEqual(ir.omissions[0].source, proposals[-1].source)
 
+    def test_ocr_failure_description_preserves_the_margin_art(self):
+        report = ("The image contains no discernible text or characters. It is a graphical representation "
+                  "of a stylized figure. Therefore, no OCR output can be generated from this image.")
+        with TemporaryDirectory() as tmp, pdf.open() as document:
+            page = document.new_page(width=220, height=300)
+            source = SourceRef(page=1, bbox=(12, 40, 32, 120))
+            side = Proposal(engine="mineru", version="test", kind="aside_text", text=report, source=source)
+            body = Proposal(engine="mineru", version="test", kind="text",
+                            text="The image contains no text.",
+                            source=SourceRef(page=1, bbox=(60, 40, 200, 200)))
+            for y in (55, 108):
+                page.draw_line((13, y), (31, y), width=1.5)
+            image, text = _scan_blocks(page, Path(tmp), [side, body], [])
+            self.assertEqual(image.kind, "image")
+            self.assertTrue(pdf.Rect(image.asset.source.bbox).contains(pdf.Rect(source.bbox)))
+            self.assertEqual(text.text, body.text)
+            ir = Page(number=1, width=220, height=300, rotation=0, blocks=[image, text], proposals=[side, body])
+            book = Book(title="Margin art", rights="", language="en", revision="0"*64, source_sha256="1"*64, pages=[ir])
+            for reason in ("ocr_region_needs_review", "review_source_region"):
+                image.reason = reason
+                img = ET.fromstring(page_xhtml(book, ir)).find(".//{*}img")
+                self.assertEqual(img.get("width"), "31")  # 23 PDF points including the crop margin.
+            blank = document.new_page(width=220, height=300)
+            omissions = []
+            self.assertEqual([b.text for b in _scan_blocks(blank, Path(tmp), [side, body], omissions)], [body.text])
+            self.assertEqual(omissions[0]["reason"], "decorative_color_block")
+
     def test_solid_scan_leaves_no_image_and_unboxed_ink_keeps_full_page(self):
         with TemporaryDirectory() as tmp, pdf.open() as document:
             assets = Path(tmp)

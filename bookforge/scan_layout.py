@@ -6,7 +6,8 @@ from math import isclose
 
 import pymupdf as pdf
 
-from .geometry import article_icon_matches, article_label
+from .adapters import ocr_reports_no_text
+from .geometry import SOURCE_CROP_PADDING, article_icon_matches, article_label
 from .ir import SECTION_TITLES, PageStructure
 from .layout_settings import LAYOUT
 from .notes import group_notes
@@ -74,6 +75,8 @@ def standalone_picture_ids(page):
     """Use source provenance to distinguish illustrations from image-based OCR fallbacks."""
     charts = [pdf.Rect(p.source.bbox) for p in page.proposals if p.kind in ("chart", "table")]
     images = [pdf.Rect(p.source.bbox) for p in page.proposals if p.kind == "image"]
+    margin_art = [pdf.Rect(p.source.bbox) for p in page.proposals
+                  if p.kind == "aside_text" and ocr_reports_no_text(p.text)]
     section_labels = [bounds(b) for b in page.blocks if article_label(b.text) or b.text == "参考资料"]
     pictures = set()
     for block in page.blocks:
@@ -87,6 +90,9 @@ def standalone_picture_ids(page):
                 or any(article_icon_matches(frame, label, page.width, page.height) for label in section_labels)):
             continue
         if block.reason in (None, "ocr_image_source_region"):
+            pictures.add(block.id)
+        elif any(all(abs(a - b) <= SOURCE_CROP_PADDING + .001 for a, b in zip(frame, region))
+                 for region in margin_art):
             pictures.add(block.id)
         elif block.reason in ("review_source_region", "verified_source_region") and any(
                 (frame & image).get_area() >= .85 * max(frame.get_area(), image.get_area()) for image in images):

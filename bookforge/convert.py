@@ -15,18 +15,18 @@ from xml.etree import ElementTree as XML
 
 import pymupdf as pdf
 
-from .adapters import ENGINES, read_document
+from .adapters import ENGINES, read_document, unreadable_ocr_text
 from .epub import page_xhtml, write_epub
 from .extract import (ALLOWED_TEXT, _fallback, _image, _padded, build_book, digest_file, inspect_pdf,
-                      ocr_source_crop, omit_solid_ocr_region, only_solid_ocr_regions, scan_text, unreadable_ocr_text)
+                      ocr_source_crop, omit_solid_ocr_region, only_solid_ocr_regions, scan_text)
 from .ir import Block, Book, OmittedRegion, OutlineEntry, SourceRef
 from .layout_settings import LAYOUT
 from .notes import classify_margin_notes, edit_note, margin_number_ids, page_without_numeric_margin_notes
 from .review import active_page_changes, delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "33"
-EXPORTER_VERSION = "45"
+EXTRACTOR_VERSION = "34"
+EXPORTER_VERSION = "46"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
     "font-weight": r"normal|bold|[1-9]00",

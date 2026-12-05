@@ -1,6 +1,7 @@
 """Import region proposals from independently versioned document parsers."""
 
 import json
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -9,6 +10,25 @@ from .ir import Proposal, SourceRef
 ENGINES = ("mineru", "marker", "paddleocr")
 REGION_TYPES = {"equation": "formula", "formula": "formula", "inf_formula": "formula",
                 "interline_equation": "formula", "table": "table", "tablegroup": "table"}
+
+NO_TEXT_LINE = re.compile(r"no\s+text|\[\s*no\s+text\s*\]", re.I)
+NO_TEXT_REPORT = re.compile(
+    r"(?:the|this) image (?:contains|has) no (?:(?:discernible|readable|legible|visible) )?"
+    r"text(?: or characters)?[.!]?"
+    r"\s+.*?\bno OCR output (?:can|could) be (?:generated|produced)(?: from (?:this|the) image)?[.!]?",
+    re.IGNORECASE,
+)
+
+
+def ocr_reports_no_text(text):
+    return NO_TEXT_REPORT.fullmatch(" ".join(text.split())) is not None
+
+
+def unreadable_ocr_text(text):
+    # Some engines report a missing transcription as a standalone line in a larger box.
+    if not text.strip() or any(NO_TEXT_LINE.fullmatch(line.strip()) for line in text.splitlines()):
+        return True
+    return ocr_reports_no_text(text)
 
 
 def read_document(path: Path, engine: str):
