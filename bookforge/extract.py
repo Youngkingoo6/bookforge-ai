@@ -248,6 +248,7 @@ def scan_text(proposal, page_width, *, source_page=None):
     if proposal.kind not in OCR_TEXT or unreadable_ocr_text(proposal.text):
         return None
     value = _clean(proposal.text)
+    value = re.sub(r"(?<!\\)\$\^\{([①-⑳])\}\$", r"\1", value)
     value = OCR_SIMPLE_MATH.sub(
         lambda m: f"{m[1]} {'×' if m[2] == r'\times' else m[2]} {m[3]}", value
     )

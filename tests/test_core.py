@@ -500,6 +500,61 @@ class CoreAcceptance(unittest.TestCase):
         self.assertEqual(term.text, "产权:  \n个人拥有并控制\n稀缺资源的能力。")
         self.assertEqual(body.bold_terms, ["产权"])
 
+    def test_number_merged_with_margin_term_uses_printed_gap(self):
+        with pdf.open() as doc:
+            original = doc.new_page(width=480, height=690)
+            box = (20, 100, 68, 112)
+            original.insert_text((21,110), "25", fontsize=9)
+            original.insert_text((44,110), "Tax:", fontsize=9)
+            def make(index, text, box):
+                return Block(id=f"p1-{index}", kind="text", reason="ocr_transcription_review",
+                             sources=[SourceRef(page=1, bbox=box)], text=text)
+            page = Page(number=1, width=480, height=690, rotation=0, blocks=[
+                make(1, "25 Tax:", box), make(2, "A levy on income.", (42,113,107,141)),
+                make(3, "Tax on income influences how a household allocates its resources.", (119,100,430,175))])
+            for missing in ("ink", "body", None):
+                with self.subTest(missing=missing):
+                    trial = page.model_copy(deep=True)
+                    if missing == "body":
+                        trial.blocks[-1].text = "Another subject."
+                    classify_margin_notes(trial, original=None if missing == "ink" else original)
+                    if missing:
+                        self.assertEqual(trial.blocks[0].text, "25 Tax:")
+                        self.assertEqual(note_groups(trial), [])
+                        continue
+                    self.assertEqual([b.text for b in trial.blocks], ["Tax:", "A levy on income.", page.blocks[2].text, "25"])
+                    self.assertEqual(trial.blocks[0].sources[0].bbox[0], trial.blocks[-1].sources[0].bbox[2])
+                    classify_margin_notes(trial, original=original)
+                    self.assertEqual(len(trial.blocks), 4)
+                    book = Book(title="Tax", rights="", language="en", revision="0"*64, source_sha256="1"*64, pages=[trial])
+                    markup = ET.fromstring(page_xhtml(book, trial))
+                    self.assertIsNone(markup.find(".//*[@id='p1-4']"))
+                    self.assertEqual([b.id for b in note_groups(trial)[1]], ["p1-1", "p1-2"])
+
+    def test_circled_note_marker_keeps_prose_available_for_margin_notes(self):
+        with pdf.open() as doc, TemporaryDirectory() as tmp:
+            original = doc.new_page(width=480, height=690)
+            text = "The original term $^{①}$ Tax also occurs here in the regular body text."
+            proposals = [Proposal(engine="mineru", version="test", kind="text", text=value,
+                                  source=SourceRef(page=1, bbox=bbox)) for value, bbox in [
+                (text, (40,100,350,173)), ("Tax:", (363,115,385,128)),
+                ("A levy.", (363,129,440,148))]]
+            blocks = _scan_blocks(original, Path(tmp), proposals, [])
+            page = Page(number=1, width=480, height=690, rotation=0, blocks=blocks, proposals=proposals)
+            classify_margin_notes(page, original=original)
+            self.assertEqual(blocks[0].text, text.replace("$^{①}$", "①"))
+            self.assertEqual([[b.text for b in g] for g in note_groups(page)], [["Tax:", "A levy."]])
+            # Older scans may restore a body paragraph only at the review stage.
+            original.draw_line((55,120), (310,120))
+            complex_math = proposals[0].model_copy(update={"text": "Keep $^{x+y}$"})
+            legacy = _scan_blocks(original, Path(tmp), [complex_math, *proposals[1:]], [])
+            self.assertEqual(legacy[0].kind, "image")
+            page = Page(number=1, width=480, height=690, rotation=0, blocks=legacy)
+            book = Book(title="Tax", rights="", language="en", revision="0"*64, source_sha256="1"*64, pages=[page])
+            edit = {"kind": "text", "asset": None, "text": blocks[0].text, "sources": blocks[0].sources}
+            _refine_page(book, page, original, Path(tmp), {"edits": {legacy[0].id: edit}}, False, LAYOUT)
+            self.assertEqual([[b.text for b in g] for g in note_groups(page)], [["Tax:", "A levy."]])
+
     def test_early_split_margin_note_requires_an_aligned_note_for_the_same_paragraph(self):
         def block(number, text, bbox):
             return Block(id=f"p1-{number}", kind="text", text=text,

@@ -2,7 +2,9 @@
 
 import re
 
-from .ir import OmittedRegion
+import pymupdf as pdf
+
+from .ir import Block, OmittedRegion, SourceRef
 
 PAGE_FOOTNOTE_TYPES = {"footnote", "page_footnote"}
 
@@ -122,7 +124,32 @@ def _note_precedes_body(term, bottom, body, headings, page):
     )
 
 
-def classify_margin_notes(page):
+def _split_margin_prefix(block, original):
+    """Locate a printed number separated from a marginal term by a visible gutter."""
+    prefix = re.fullmatch(r"(\d{1,3})[ \t]+([^\s：:]{2,22}[：:])", block.text.strip())
+    if not prefix or original is None or block.reason != "ocr_transcription_review" or len(block.sources) != 1:
+        return None
+    source = block.sources[0]
+    x0, y0, x1, y1 = source.bbox
+    if x0 >= .10 * original.rect.width or x1 - x0 > .22 * original.rect.width:
+        return None
+    pix = original.get_pixmap(clip=pdf.Rect(source.bbox), dpi=216, colorspace=pdf.csGRAY, alpha=False)
+    pixels = pix.samples
+    ink = bytes(min(pixels[x::pix.stride]) < 175 for x in range(pix.width))
+    # More than an ordinary inter-character space, with ink on both sides.
+    gaps = [gap for gap in re.finditer(rb"(?<=\x01)\x00+(?=\x01)", ink)
+            if gap.end() - gap.start() >= max(3, .4 * pix.height)]
+    if len(gaps) != 1:
+        return None
+    cut = (pix.x + (gaps[0].start() + gaps[0].end()) / 2) / 3
+    if cut >= .10 * original.rect.width:
+        return None
+    label = block.model_copy(update={"text": prefix[2], "sources": [
+        SourceRef(page=source.page, bbox=(cut, y0, x1, y1))]})
+    return label, prefix[1], SourceRef(page=source.page, bbox=(x0, y0, cut, y1))
+
+
+def classify_margin_notes(page, *, original=None):
     """Relocate a narrow printed definition when matching prose runs beside it."""
     candidates = sorted((block for block in page.blocks if block.text and block.kind in ("text", "heading")
                          and not (block.folio or block.caption_for or block.layout)
@@ -133,7 +160,11 @@ def classify_margin_notes(page):
     deferred = []
     body_vertical_slack = .0175 * page.height
     same_left_edge = .0102 * page.width
+    splits = {}
     for block in candidates:
+        if split := _split_margin_prefix(block, original):
+            splits[block.id] = block, split[1], split[2]
+            block = split[0]
         match = re.fullmatch(r"([^\r\n：:]{2,22})[：:](.*)", block.text.strip(), re.DOTALL)
         x0, y0, x1, y1 = block.sources[0].bbox
         if not match or x1 - x0 > .22 * page.width:
@@ -178,6 +209,14 @@ def classify_margin_notes(page):
             matches.append((block, following, term, body))
 
     for block, following, term, body in matches:
+        if block.id in splits:
+            # Commit the split only after matching both the adjacent definition and body text.
+            target, number, number_source = splits[block.id]
+            target.text, target.sources = block.text, block.sources
+            block = target
+            serial = max(int(b.id.rsplit("-", 1)[1]) for b in page.blocks) + 1
+            page.blocks.append(Block(id=f"p{page.number}-{serial}", kind="text", text=number, annotation="margin",
+                                     sources=[number_source], reason=block.reason))
         if following:
             following.annotation = "margin"
             following.kind = "text"

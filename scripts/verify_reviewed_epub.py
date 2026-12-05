@@ -24,7 +24,12 @@ def verify(job_dir, bundle_dir, settings):
     crops_by_page = {int(number): {crop["block"]: crop for crop in patch.get("source_crops", [])}
                      for number, patch in review["patch"].items()}
     followups = []
-    while history and ("scan_revision" in history[-1] or history[-1].get("source_crops")):
+    while history and history[-1]["parent"] != review["parent"]:
+        record = history[-1]
+        text_review = record.get("pages") and all(not change["preserved"] and not change["omitted"] and not change["blank"]
+                                                   for change in record["pages"].values())
+        if not ("scan_revision" in record or record.get("source_crops") or text_review):
+            break
         followups.append(history.pop())
     for record in reversed(followups):
         for crop in record.get("source_crops", ()):

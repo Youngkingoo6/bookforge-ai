@@ -25,7 +25,7 @@ from .notes import classify_margin_notes, edit_note, margin_number_ids, page_wit
 from .review import active_page_changes, delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "34"
+EXTRACTOR_VERSION = "35"
 EXPORTER_VERSION = "46"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
@@ -155,14 +155,13 @@ def prepare(source, workspace, *, rights, language="en", title=None, adapters=()
                               title=title, default_title=label, language=language, rights=rights,
                               candidates=candidates, prefer_ocr=prefer_ocr, preserve_table_images=preserve_table_images,
                               page_ranges=page_ranges, layout=layout)
-            if prefer_ocr:
-                with pdf.open(stored) as original:
-                    for page in book.pages:
-                        if any((block.reason or "").startswith("ocr_") for block in page.blocks):
-                            if crops := survey_panel_crops(page):
-                                _apply_verified_crops(book, page, original[page.number - 1], assets, crops)
-            for page in book.pages:
-                classify_margin_notes(page)
+            with pdf.open(stored) as original:
+                for page in book.pages:
+                    source_page = original[page.number - 1] if prefer_ocr else None
+                    if prefer_ocr and any((block.reason or "").startswith("ocr_") for block in page.blocks):
+                        if crops := survey_panel_crops(page):
+                            _apply_verified_crops(book, page, source_page, assets, crops)
+                    classify_margin_notes(page, original=source_page)
             keep = _assets(book)
             for asset in assets.iterdir():
                 if asset.name not in keep:
@@ -614,6 +613,7 @@ def _refine_page(book, page, original, assets, confirmed, recover_regions, layou
             reason = "decorative_icon" if block.reason == "review_preserved_icon" else "decorative_color_block"
             omissions.append(OmittedRegion(source=block.asset.source, reason=reason))
     omissions.extend(OmittedRegion.model_validate(item) for item in confirmed.get("omissions", ()))
+    restored_text = any(b.asset and (edits.get(b.id) or {}).get("text") for b in page.blocks)
     if edits:
         _apply_block_edits(book, page, edits)
     if number_ids := set(confirmed.get("omit_margin_numbers", ())):
@@ -670,6 +670,8 @@ def _refine_page(book, page, original, assets, confirmed, recover_regions, layou
         page.excluded = True
         omissions.append(OmittedRegion(source=SourceRef(page=page.number, bbox=(0, 0, page.width, page.height)),
                                        reason="blank_scan"))
+    if restored_text and not page.excluded:
+        classify_margin_notes(page, original=original)
     page.omissions.extend(omissions)
     return {"reflowed": sum(edit is not None and edit.get("text") is not None for edit in edits.values())
                        + len(confirmed.get("insertions", ())),
