@@ -75,6 +75,24 @@ def margin_number_ids(page, *, include_annotations=False):
             yield block.id
 
 
+def _margin_reference_rows(page):
+    prose = [block.sources[0].bbox for block in page.blocks if block.kind == "text" and not block.annotation
+             and len((block.text or "").strip()) >= 12]
+    rows = list(prose)
+    for block in page.blocks:
+        if block.kind != "heading" or not re.match(r"^\d+(?:[.．]\d+)+\s+\S", (block.text or "").strip()):
+            continue
+        left, top, right, bottom = block.sources[0].bbox
+        # A short section title leaves unused space inside the body column. Only the
+        # area outside the subsequent aligned paragraph is evidence of a margin.
+        below = [box for box in prose if 0 <= box[1] - bottom <= .12 * page.height
+                 and abs(box[0] - left) <= .025 * page.width and box[2] - box[0] >= .40 * page.width]
+        if below:
+            paragraph = min(below, key=lambda box: box[1])
+            rows.append((min(left, paragraph[0]), top, max(right, paragraph[2]), bottom))
+    return rows
+
+
 def page_without_numeric_margin_notes(page, layout):
     if layout.numeric_margin_notes == "keep":
         return page
@@ -84,8 +102,7 @@ def page_without_numeric_margin_notes(page, layout):
             if all(block.annotation == "margin" and _margin_number(block.text) for block in group)
             for block in group if not (block.folio or block.caption_for)}
     edge_numbers = set(margin_number_ids(page))
-    prose = [block.sources[0].bbox for block in page.blocks if block.kind == "text" and not block.annotation
-             and len((block.text or "").strip()) >= 12]
+    reference_rows = _margin_reference_rows(page) if edge_numbers else []
     for block in page.blocks:
         if (block.id in grouped or block.folio or block.caption_for or block.align_page_numbers
                 or not _margin_number(block.text) or len(block.sources) != 1):
@@ -98,7 +115,7 @@ def page_without_numeric_margin_notes(page, layout):
         elif (block.id in edge_numbers and kinds <= {"text", "page_number"}
               and box[1] < page.height * layout.footer_region_start
               and any(y0 <= (box[1] + box[3]) / 2 <= y1 and max(x0 - box[2], box[0] - x1) >= .03 * page.width
-                      for x0, y0, x1, y1 in prose)
+                      for x0, y0, x1, y1 in reference_rows)
               and not any(p.kind in ("image", "chart", "table", "formula", "index")
                           and p.source.bbox[0] <= box[0] and p.source.bbox[1] <= box[1]
                           and p.source.bbox[2] >= box[2] and p.source.bbox[3] >= box[3]

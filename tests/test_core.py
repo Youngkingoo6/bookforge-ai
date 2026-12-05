@@ -1404,6 +1404,31 @@ class CoreAcceptance(unittest.TestCase):
         self.assertIn("123*", kept)
         self.assertEqual(ET.fromstring(kept).find(".//*[@id='p1-8']").text, "0")
 
+    def test_number_beside_a_section_heading_uses_the_body_column_edges(self):
+        def block(index, kind, text, bounds):
+            return Block(id=f"p1-{index}", kind=kind, text=text, sources=[SourceRef(page=1, bbox=bounds)])
+        heading = block(1, "heading", "4.1 市场与竞争", (40, 200, 145, 215))
+        paragraph = block(2, "text", "This paragraph introduces the market and its participants.", (40, 230, 350, 275))
+        number = block(3, "text", "62", (448, 204, 458, 212))
+        folio = block(4, "text", "069", (448, 643, 463, 653))
+        page = Page(number=1, width=480, height=700, rotation=0, blocks=[heading, paragraph, number, folio])
+        book = Book(title="Markets", rights="", language="en", revision="0"*64, source_sha256="1"*64, pages=[page])
+        def renders(layout=LAYOUT):
+            dom = ET.fromstring(page_xhtml(book, page, layout=layout))
+            self.assertEqual(dom.find(".//*[@id='p1-4']").text, "069")
+            self.assertEqual(dom.find(".//*[@id='p1-1']").text, heading.text)
+            return dom.find(".//*[@id='p1-3']") is not None
+        self.assertFalse(renders())
+        self.assertTrue(renders(LAYOUT.model_copy(update={"numeric_margin_notes": "keep"})))
+        page.proposals = [Proposal(engine="mineru", version="test", kind="chart",
+                                   source=SourceRef(page=1, bbox=(410, 190, 468, 288)))]
+        self.assertTrue(renders())
+        page.proposals = []
+        paragraph.sources = [SourceRef(page=1, bbox=(40, 230, 460, 275))]
+        self.assertTrue(renders())  # Inside the paragraph's column, beyond the short title.
+        paragraph.sources = [SourceRef(page=1, bbox=(40, 370, 350, 420))]
+        self.assertTrue(renders())  # An unrelated paragraph further down the page.
+
     def test_page_note_types_and_existing_ocr_revision(self):
         with TemporaryDirectory() as tmp, pdf.open() as document:
             original = document.new_page(width=440, height=520)
