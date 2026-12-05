@@ -56,6 +56,9 @@ class LayoutSettings(BaseModel):
     prose_columns: Literal["responsive", "source"] = _choice(
         "responsive", "双栏正文与习题", "双栏长文在宽屏等宽并排，在窄屏先读完左栏，再读右栏。",
         "行列与对齐", {"responsive": "窄屏顺序阅读", "source": "并排显示"})
+    concept_columns: Literal["source", "single"] = _choice(
+        "source", "三栏关键概念", "按原页栏位排列术语，栏内可自动换行。",
+        "行列与对齐", {"source": "按原页分三栏", "single": "按栏序单列阅读"})
     footer_alignment: Literal["right", "geometry"] = _choice(
         "right", "页脚对齐", "识别为页脚的整行向右对齐，与页脚同排的页码一起移动。",
         "行列与对齐", {"right": "右对齐", "geometry": "按通用对齐规则"})

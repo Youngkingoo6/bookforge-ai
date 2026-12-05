@@ -21,6 +21,7 @@ def _em(value):
 
 def epub_style(layout=LAYOUT):
     body_size = f" font-size: {_em(layout.body_font_size)};" if layout.body_font_size != 1 else ""
+    concept_tracks = "repeat(3, minmax(0, 1fr))" if layout.concept_columns == "source" else "minmax(0, 1fr)"
     return f"""body {{ font-family: {layout.body_font_family};{body_size} line-height: {layout.body_line_height:g}; margin: 0; }}
 .page-layout {{ padding: {round(layout.page_padding * 100, 8):g}%; }}
 .page-band {{ display: flex; align-items: center; justify-content: flex-start; gap: {_em(layout.column_gap)}; }}
@@ -46,6 +47,7 @@ def epub_style(layout=LAYOUT):
 .flow-text {{ white-space: pre-wrap; }}
 h1.flow-text {{ font-size: {_em(layout.heading_font_size)}; line-height: {layout.heading_line_height:g}; }}
 .page-band.toc-columns, .page-band.text-columns {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }}
+.page-band.concept-columns {{ display: grid; grid-template-columns: {concept_tracks}; align-items: start; }}
 .toc-line {{ display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: end; column-gap: .5em; }}
 .toc-label {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
 .toc-number {{ text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }}
@@ -182,15 +184,58 @@ def _element(block, layout, non_paragraph_regions, *, page_reference=False, figu
             f'alt="{_attr(alt)} · {block.sources[0].page}"/></figure>')
 
 
-def _confirmed_columns(rows, blocks, boxes):
+def _concept_column_labels(rows, blocks, boxes):
+    """Use the three printed term columns and follow shorter continuation rows."""
+    labels = {}
+    anchors = None
+    bottom = None
+    sides = ("column-left", "column-middle", "column-right")
+    for row in rows:
+        keys = [key for lane in row for key in lane]
+        if any(blocks[key].kind == "heading" and re.fullmatch(r"(?:\d+\s+)?关键概念", (blocks[key].text or "").strip())
+               for key in keys):
+            anchors = None
+            bottom = max(boxes[key][3] for key in keys)
+            continue
+        if bottom is None:
+            continue
+        if (min(boxes[key][1] for key in keys) - bottom > .05
+                or any(blocks[key].kind != "text" or blocks[key].annotation or blocks[key].folio
+                       or blocks[key].caption_for or not blocks[key].text or blocks[key].text.strip().isdecimal()
+                       or any(len(line.strip()) > 18 for line in blocks[key].text.splitlines()) for key in keys)):
+            bottom = None
+            continue
+        if anchors is None:
+            anchors = [boxes[lane[0]][0] for lane in row]
+            if len(anchors) != 3 or any(b - a < .12 for a, b in zip(anchors, anchors[1:])):
+                bottom = None
+                continue
+        matched = {key: side for key in keys for side, left in zip(sides, anchors)
+                   if abs(boxes[key][0] - left) <= .025}
+        if len(matched) != len(keys):
+            bottom = None
+            continue
+        labels.update(matched)
+        bottom = max(boxes[key][3] for key in keys)
+    return labels
+
+
+def _confirmed_columns(rows, blocks, boxes, concept_labels):
     """Join successive strips of one verified column group, including shorter last columns."""
     pending = {}
+    pending_concepts = False
     output = []
     for row in rows:
         keys = [key for lane in row for key in lane]
-        if all(blocks[key].layout in ("column-left", "column-middle", "column-right") for key in keys):
-            for key in keys:
-                pending.setdefault(blocks[key].layout, []).append(key)
+        columns = {key: concept_labels.get(key, blocks[key].layout) for key in keys}
+        if all(side in ("column-left", "column-middle", "column-right") for side in columns.values()):
+            is_concept = keys[0] in concept_labels
+            if pending and is_concept != pending_concepts:
+                output.append(_ordered_columns(pending, boxes))
+                pending = {}
+            pending_concepts = is_concept
+            for key, side in columns.items():
+                pending.setdefault(side, []).append(key)
         else:
             if pending:
                 output.append(_ordered_columns(pending, boxes))
@@ -224,7 +269,8 @@ def _page_bands(page, layout):
     blocks = {block.id: block for block in page.blocks}
     boxes = {identifier: relative_box(block, page) for identifier, block in blocks.items()}
     structure = page_structure(page, layout)
-    rows = _confirmed_columns(structure.rows, blocks, boxes)
+    concept_labels = _concept_column_labels(structure.rows, blocks, boxes)
+    rows = _confirmed_columns(structure.rows, blocks, boxes, concept_labels)
     captions = figure_caption_links(page, rows, boxes, layout)
     picture_classes = dict.fromkeys(standalone_picture_ids(page), "standalone-picture")
     for key in captions.values():
@@ -264,7 +310,9 @@ def _page_bands(page, layout):
                 lane_style = f' style="width:{lane_width * page.width:.2f}pt"'
             lanes.append(f'<div class="{lane_class}"{lane_style}>{items}</div>')
         classes = "page-band toc-columns" if any(page_references.intersection(lane) for lane in row) else "page-band"
-        if classes == "page-band" and layout.prose_columns == "responsive" and _parallel_prose(row, blocks, boxes):
+        if row[0][0] in concept_labels:
+            classes = "page-band concept-columns"
+        elif classes == "page-band" and layout.prose_columns == "responsive" and _parallel_prose(row, blocks, boxes):
             classes += " text-columns"
         if has_picture:
             classes += " with-picture"

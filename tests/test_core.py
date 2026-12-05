@@ -590,6 +590,30 @@ class CoreAcceptance(unittest.TestCase):
         classify_margin_notes(page)
         self.assertEqual([[b.id for b in group] for group in note_groups(page)], [[first.id, definition.id], [second.id]])
 
+    def test_concept_columns_use_printed_positions_and_stop_at_next_heading(self):
+        def block(number, text, x, y, kind="text", side=None):
+            return Block(id=f"p1-{number}", text=text, kind=kind, layout=side,
+                         sources=[SourceRef(page=1, bbox=(x, y, x + 48, y + 12))])
+
+        for side in (None, "column-left"):
+            with self.subTest(old_middle_label=side):
+                blocks = [block(1, "关键概念", 40, 60, "heading"),
+                          block(2, "价格上限", 40, 80, side="column-left"),
+                          block(3, "价格下限", 170, 80, side=side),
+                          block(4, "税收归宿", 290, 80, side="column-right"),
+                          block(5, "第二项", 170, 100),
+                          block(6, "复习题", 40, 125, "heading"),
+                          block(7, "第一题", 40, 145, side="column-left")]
+                page = Page(number=1, width=440, height=600, rotation=0, blocks=blocks)
+                book = Book(revision="0"*64, source_sha256="1"*64, title="术语", language="zh",
+                            rights="Original test fixture", pages=[page])
+                band = ET.fromstring(page_xhtml(book, page)).find(".//*[@class='page-band concept-columns']")
+                self.assertIsNotNone(band)
+                self.assertEqual([[node.text for node in lane.iter() if node.get("id")] for lane in band],
+                                 [["价格上限"], ["价格下限", "第二项"], ["税收归宿"]])
+                blocks[0].text = "复习题"
+                self.assertNotIn("concept-columns", page_xhtml(book, page))
+
     def test_verified_columns_keep_left_continuation_before_right_column(self):
         def block(index, side, bbox):
             return Block(id=f"p1-{index}", kind="text", text="习题", layout=side,
