@@ -143,7 +143,7 @@ def _note_precedes_body(term, bottom, body, headings, page):
 
 def _split_margin_prefix(block, original):
     """Locate a printed number separated from a marginal term by a visible gutter."""
-    prefix = re.fullmatch(r"(\d{1,3})[ \t]+([^\s：:]{2,22}[：:])", block.text.strip())
+    prefix = re.fullmatch(r"(\d{1,3})[ \t]+([^\s：:]{2,22}[：:](?:[ \t]*\n.+)?)", block.text.strip(), re.DOTALL)
     if not prefix or original is None or block.reason != "ocr_transcription_review" or len(block.sources) != 1:
         return None
     source = block.sources[0]
@@ -152,18 +152,32 @@ def _split_margin_prefix(block, original):
         return None
     pix = original.get_pixmap(clip=pdf.Rect(source.bbox), dpi=216, colorspace=pdf.csGRAY, alpha=False)
     pixels = pix.samples
-    ink = bytes(min(pixels[x::pix.stride]) < 175 for x in range(pix.width))
+    first_line_end = pix.height
+    number_bottom = y1
+    if "\n" in prefix[2]:
+        # The number only occupies the first printed line, even if OCR includes the definition.
+        rows = bytes(min(pixels[y:y + pix.width]) < 175 for y in range(0, len(pixels), pix.stride))
+        line_gap = re.search(rb"(?<=\x01)\x00{3,}(?=\x01)", rows)
+        if line_gap is None:
+            return None
+        first_line_end = line_gap.start()
+        number_bottom = (pix.y + first_line_end) / 3
+    ink = bytes(min(pixels[x:first_line_end * pix.stride:pix.stride]) < 175 for x in range(pix.width))
     # More than an ordinary inter-character space, with ink on both sides.
     gaps = [gap for gap in re.finditer(rb"(?<=\x01)\x00+(?=\x01)", ink)
-            if gap.end() - gap.start() >= max(3, .4 * pix.height)]
+            if gap.end() - gap.start() >= max(3, .4 * first_line_end)]
     if len(gaps) != 1:
+        return None
+    split_x = (gaps[0].start() + gaps[0].end()) // 2
+    # A wrapped definition must fit entirely to the right of the candidate split.
+    if any(min(pixels[y:y + split_x]) < 175 for y in range(first_line_end * pix.stride, len(pixels), pix.stride)):
         return None
     cut = (pix.x + (gaps[0].start() + gaps[0].end()) / 2) / 3
     if cut >= .10 * original.rect.width:
         return None
     label = block.model_copy(update={"text": prefix[2], "sources": [
         SourceRef(page=source.page, bbox=(cut, y0, x1, y1))]})
-    return label, prefix[1], SourceRef(page=source.page, bbox=(x0, y0, cut, y1))
+    return label, prefix[1], SourceRef(page=source.page, bbox=(x0, y0, cut, number_bottom))
 
 
 def classify_margin_notes(page, *, original=None):

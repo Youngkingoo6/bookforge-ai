@@ -25,7 +25,7 @@ from .notes import classify_margin_notes, edit_note, margin_number_ids, page_wit
 from .review import active_page_changes, delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "35"
+EXTRACTOR_VERSION = "36"
 EXPORTER_VERSION = "48"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",

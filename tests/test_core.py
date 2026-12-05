@@ -531,6 +531,32 @@ class CoreAcceptance(unittest.TestCase):
                     self.assertIsNone(markup.find(".//*[@id='p1-4']"))
                     self.assertEqual([b.id for b in note_groups(trial)[1]], ["p1-1", "p1-2"])
 
+    def test_margin_number_with_definition_in_same_ocr_block(self):
+        label = "Tax:\nA levy on income."
+        for definition_x in (43, 20):
+            with self.subTest(definition_x=definition_x), pdf.open() as doc:
+                original = doc.new_page(width=480, height=690)
+                original.insert_text((21, 110), "144", fontsize=8)
+                original.insert_text((43, 110), "Tax:", fontsize=8)
+                original.insert_text((definition_x, 122), "A levy on income.", fontsize=8)
+                block = Block(id="p1-1", kind="text", text="144 " + label, reason="ocr_transcription_review",
+                              sources=[SourceRef(page=1, bbox=(20, 100, 113, 125))])
+                body = Block(id="p1-2", kind="text", text="Tax on income influences how a household allocates its resources.",
+                             sources=[SourceRef(page=1, bbox=(122, 95, 430, 150))])
+                page = Page(number=1, width=480, height=690, rotation=0, blocks=[block, body])
+                classify_margin_notes(page, original=original)
+                if definition_x == 20:
+                    self.assertEqual(block.text, "144 " + label)
+                    self.assertEqual(note_groups(page), [])
+                    continue
+                self.assertEqual(block.text, label)
+                self.assertEqual(block.annotation, "margin")
+                self.assertEqual(body.bold_terms, ["Tax"])
+                number = page.blocks[-1]
+                self.assertEqual(number.text, "144")
+                self.assertLess(number.sources[0].bbox[3], 115)
+                self.assertEqual(number.sources[0].bbox[2], block.sources[0].bbox[0])
+
     def test_circled_note_marker_keeps_prose_available_for_margin_notes(self):
         with pdf.open() as doc, TemporaryDirectory() as tmp:
             original = doc.new_page(width=480, height=690)
