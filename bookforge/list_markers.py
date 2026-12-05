@@ -1,4 +1,4 @@
-"""Recover printed bullets when OCR returns dashes or middle dots."""
+"""Recover printed list markers and fill-in lines using their OCR source regions."""
 
 import re
 
@@ -80,4 +80,35 @@ def format_list_markers(text, page, bounds):
         if round_dot and mark.group("marker") != "•":
             start, end = mark.span("marker")
             text = text[:start] + "•" + text[end:]
+    return text
+
+
+def format_exercise_blanks(text, page, bounds):
+    """Decode escaped fill-in blanks when their printed horizontal rules agree."""
+    blanks = list(re.finditer(r"(?<![A-Za-z0-9_\\])(?:\\_)+(?![A-Za-z0-9_])", text))
+    if not blanks or not re.match(r"\s*(?:[A-Za-z]|\d+)[.)．、]", text):
+        return text
+
+    clip = (pdf.Rect(bounds) + (-1, -1, 1, 1)) & page.rect
+    if clip.is_empty:
+        return text
+    raster = page.get_pixmap(clip=clip, dpi=216, colorspace=pdf.csGRAY, alpha=False)
+    ink = raster.samples.translate(bytes(int(v < 160) for v in range(256)))
+    rows = []
+    for y in range(raster.height):
+        row = ink[y * raster.stride:y * raster.stride + raster.width]
+        rows.append({x for run in re.finditer(rb"\x01{36,}", row) for x in range(*run.span())})
+    rules = sorted((top, left, right - left + 1) for left, top, right, bottom, _ in _ink_components(rows)
+                   if bottom - top + 1 <= 7)
+    if len(rules) != len(blanks):
+        return text
+
+    counts = [blank.group().count("_") for blank in blanks]
+    for blank, (_, _, width), count in reversed(list(zip(blanks, rules, counts, strict=True))):
+        # OCR sometimes emits one underscore for a line the same length as its neighbours.
+        if count == 1:
+            peers = {n for (_, _, w), n in zip(rules, counts) if n > 1 and abs(w - width) <= 3}
+            if len(peers) == 1:
+                count = peers.pop()
+        text = text[:blank.start()] + "_" * count + text[blank.end():]
     return text

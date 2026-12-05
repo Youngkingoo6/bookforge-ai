@@ -13,7 +13,7 @@ from . import layout_settings as settings
 from .adapters import import_proposals, unreadable_ocr_text
 from .geometry import SOURCE_CROP_PADDING, article_icon_matches, article_label
 from .ir import Asset, Block, Book, OutlineEntry, Page, SourceRef
-from .list_markers import format_list_markers
+from .list_markers import format_exercise_blanks, format_list_markers
 from .notes import PAGE_FOOTNOTE_TYPES
 from .scan_layout import PAGE_REFERENCE, page_structure
 
@@ -27,9 +27,12 @@ DIAGRAM_INK = bytes(int(level < 180) for level in range(256))
 DIAGRAM_PAPER = bytes(int(level >= 218) for level in range(256))
 DIAGRAM_INK_RUN = re.compile(rb"\x01+")
 OCR_MARKUP = re.compile(r"(?<!\\)\$[^$\n]+\$|\\[([]|</?[a-zA-Z][^>]*>")
-OCR_MATH_OPERAND = r"[A-Z]{1,4}|[a-z]|[0-9]+(?:\.[0-9]+)?"
+OCR_MATH_OPERAND = r"(?:[A-Z]{1,4}|[a-z]|[0-9]+(?:\.[0-9]+)?)"
 OCR_SIMPLE_MATH = re.compile(
     rf"(?<!\\)\$\s*({OCR_MATH_OPERAND})\s*(\\times|[=<>+/-])\s*({OCR_MATH_OPERAND})\s*\$"
+)
+OCR_PAREN_MATH = re.compile(
+    rf"(?<!\\)\$\s*\(\s*({OCR_MATH_OPERAND}(?:\s*(?:\\times|[=<>+/-])\s*{OCR_MATH_OPERAND})?)\s*\)\s*\$"
 )
 OCR_SIMPLE_SUBSCRIPT = re.compile(
     r"(?<!\\)\$\s*([A-Z]{1,4}|[a-z])\s*_\s*(?:\{\s*([0-9]+)\s*\}|([0-9]))\s*([,，。;；:：?？!！]?)\s*\$"
@@ -249,6 +252,7 @@ def scan_text(proposal, page_width, *, source_page=None):
         return None
     value = _clean(proposal.text)
     value = re.sub(r"(?<!\\)\$\^\{([①-⑳])\}\$", r"\1", value)
+    value = OCR_PAREN_MATH.sub(lambda m: "(" + m[1].replace(r"\times", "×") + ")", value)
     value = OCR_SIMPLE_MATH.sub(
         lambda m: f"{m[1]} {'×' if m[2] == r'\times' else m[2]} {m[3]}", value
     )
@@ -266,6 +270,8 @@ def scan_text(proposal, page_width, *, source_page=None):
         value = re.sub(r"^\\(?=\*)", "", value)
     if source_page is not None and proposal.kind in ("text", "list"):
         value = format_list_markers(value, source_page, proposal.source.bbox)
+        if r"\_" in value:
+            value = format_exercise_blanks(value, source_page, proposal.source.bbox)
     return value if value.strip() else None
 
 

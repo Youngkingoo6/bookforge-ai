@@ -317,11 +317,31 @@ class CoreAcceptance(unittest.TestCase):
                 self.assertEqual(scan_text(proposal.model_copy(update={"text": text}), 420, source_page=original),
                                  expected)
 
+    def test_printed_fill_in_lines_remove_ocr_escapes_and_match_equal_widths(self):
+        with pdf.open() as document:
+            original = document.new_page(width=300, height=200)
+            original.draw_line((50, 60), (78, 60), width=.6)
+            original.draw_line((65, 82), (93, 82), width=.6)
+            raw = r"a. 填入\_\_\_\_。" + "\n" + r"b.\_为答案。"
+            proposal = Proposal(engine="mineru", version="test", kind="list", text=raw,
+                                source=SourceRef(page=1, bbox=(25, 40, 140, 95)))
+            self.assertEqual(scan_text(proposal, 300, source_page=original), "a. 填入____。\nb.____为答案。")
+            literal = proposal.model_copy(update={"text": r"a. Vantage\_DS"})
+            self.assertEqual(scan_text(literal, 300, source_page=original), literal.text)
+            original.draw_line((93, 82), (112, 82), width=.6)
+            self.assertEqual(scan_text(proposal, 300, source_page=original), "a. 填入____。\nb._为答案。")
+            original.draw_line((55, 42), (83, 42), width=.6)
+            self.assertEqual(scan_text(proposal, 300, source_page=original), raw)
+
     def test_simple_inline_math_keeps_prose_reflowable(self):
         value = Proposal(engine="mineru", version="test", kind="text",
                          source=SourceRef(page=1, bbox=(20, 110, 400, 130)),
                          text=r"若 $P \times Q$ 中 $P = 4$，$Q = 100$，曲线从 $S_{1}$ 移动到 $S _ { 2 }。$")
         self.assertEqual(scan_text(value, 440), "若 P × Q 中 P = 4，Q = 100，曲线从 S₁ 移动到 S₂。")
+        parenthesized = value.model_copy(update={"text": r"总收益 $(P \times Q)$ 除以产量 $(Q)$ 。"})
+        self.assertEqual(scan_text(parenthesized, 440), "总收益 (P × Q) 除以产量 (Q) 。")
+        unresolved = value.model_copy(update={"text": r"复杂公式 $(P \times Q^{2})$。"})
+        self.assertIsNone(scan_text(unresolved, 440))
         complex_formula = value.model_copy(update={"text": r"这段包含 $\frac{a}{b}$。"})
         self.assertIsNone(scan_text(complex_formula, 440))
 
