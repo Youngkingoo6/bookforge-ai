@@ -176,23 +176,33 @@ class CoreAcceptance(unittest.TestCase):
             image_block(2, (243, 92, 431, 116)),
             text_block(3, (249, 120, 420, 144), "What experts think about this market"),
             image_block(4, (290, 148, 360, 199)),
-            text_block(5, (249, 203, 420, 214), "资料来源：IGM Economic Experts Panel"),
+            text_block(5, (249, 203, 420, 214), "Unfamiliar credit or OCR typo"),
             text_block(6, (40, 246, 350, 268), "participants respond to incentives."),
             text_block(7, (40, 270, 350, 290), "Here is the next paragraph."),
         ])
         crops = survey_panel_crops(page)
         self.assertEqual(crops[0]["cover"], ["p1-3", "p1-4", "p1-5"])
+        mirrored = page.model_copy(deep=True)
+        for block in mirrored.blocks:
+            source = block.sources[0]
+            left, top, right, bottom = source.bbox
+            frame = source.model_copy(update={"bbox": (page.width - right, top, page.width - left, bottom)})
+            block.sources = [frame]
+            if block.asset:
+                block.asset.source = frame
+        self.assertEqual(survey_panel_crops(mirrored)[0]["cover"], crops[0]["cover"])
         page.blocks.insert(2, text_block(8, (220, 147, 310, 174), "Unrelated overlapping text"))
         self.assertEqual(survey_panel_crops(page), [])
 
     def test_tall_survey_gets_its_own_row_without_resizing_other_illustrations(self):
-        for label, height, mode, dedicated in [
-                ("专家看法　市场调查", 400, "reading_width", True), ("专家看法", 400, "columns", False),
-                ("专家看法", 140, "reading_width", False), ("扫码答题", 400, "reading_width", False)]:
-            with self.subTest(label=label, height=height, mode=mode):
+        for role, height, mode, dedicated in [
+                ("survey-panel", 400, "reading_width", True), ("survey-panel", 400, "columns", False),
+                ("survey-panel", 140, "reading_width", False), (None, 400, "reading_width", False)]:
+            with self.subTest(role=role, height=height, mode=mode):
                 source = SourceRef(page=1, bbox=(240, 60, 435, 60 + height))
                 image = Block(id="p1-2", kind="image", sources=[source], reason="verified_source_region",
-                              label=label, asset=Asset(sha256="0" * 64, media_type="image/png",
+                              label="专家看法", layout=role,
+                              asset=Asset(sha256="0" * 64, media_type="image/png",
                                                       source=source, method="render"))
                 text = Block(id="p1-1", kind="text", text="Adjacent prose with a line",
                              sources=[SourceRef(page=1, bbox=(40, 60, 230, 450))])
@@ -279,10 +289,12 @@ class CoreAcceptance(unittest.TestCase):
             self.assertEqual(text.text, body.text)
             ir = Page(number=1, width=220, height=300, rotation=0, blocks=[image, text], proposals=[side, body])
             book = Book(title="Margin art", rights="", language="en", revision="0"*64, source_sha256="1"*64, pages=[ir])
+            side.text = "OCR transcription is independent of the retained image dimensions"
             for reason in ("ocr_region_needs_review", "review_source_region"):
                 image.reason = reason
                 img = ET.fromstring(page_xhtml(book, ir)).find(".//{*}img")
                 self.assertEqual(img.get("width"), "31")  # 23 PDF points including the crop margin.
+            side.text = report
             blank = document.new_page(width=220, height=300)
             omissions = []
             self.assertEqual([b.text for b in _scan_blocks(blank, Path(tmp), [side, body], omissions)], [body.text])
@@ -732,7 +744,9 @@ class CoreAcceptance(unittest.TestCase):
                 self.assertIsNotNone(band)
                 self.assertEqual([[node.text for node in lane.iter() if node.get("id")] for lane in band],
                                  [["价格上限"], ["价格下限", "第二项"], ["税收归宿"]])
-                blocks[0].text = "复习题"
+                blocks[0].text = "Other terms / 任意标题"
+                self.assertIn("concept-columns", page_xhtml(book, page))
+                blocks[0].kind = "text"
                 self.assertNotIn("concept-columns", page_xhtml(book, page))
 
     def test_verified_columns_keep_left_continuation_before_right_column(self):
@@ -837,12 +851,12 @@ class CoreAcceptance(unittest.TestCase):
                 self.assertNotEqual(layout.extraction_values(), LAYOUT.extraction_values())
                 self.assertEqual(_scan_blocks(original, Path(tmp), candidates, [], layout=layout)[0].text, "NEWS")
 
-            candidates[0].text = "图"
-            candidates[1].text = "参考资料"
+            candidates[0].text = "©"
+            candidates[1].text = "Otro título"
             icon, label, _ = _scan_blocks(original, Path(tmp), candidates, [])
-            self.assertEqual((icon.layout, icon.kind, label.text), ("section-icon", "image", "参考资料"))
+            self.assertEqual((icon.layout, icon.kind, label.text), ("section-icon", "image", "Otro título"))
             candidates[0].kind = "text"
-            self.assertEqual(_scan_blocks(original, Path(tmp), candidates, [])[0].text, "图")
+            self.assertEqual(_scan_blocks(original, Path(tmp), candidates, [])[0].text, "©")
             candidates[0].kind = "header"
             candidates[0].text = ""
             candidates[1].text = "案例研究"
@@ -1099,7 +1113,9 @@ class CoreAcceptance(unittest.TestCase):
         self.assertNotIn("picture-lane", page_xhtml(book, page, layout=fitted))
         self.assertIn(".flow-text.figure-caption { font-size: .73em", epub_style(LAYOUT.model_copy(
             update={"note_font_size": .73})))
-        page.blocks[2].text = "普通段落"
+        page.blocks[2].text = "Photo credit from another edition"
+        self.assertEqual(caption_ids(), ["p1-2", "p1-3"])
+        page.blocks[2].first_line_indent = 2
         self.assertEqual(caption_ids(), [])
         page.proposals = [Proposal(engine="mineru", version="test", kind="captions",
                                    source=page.blocks[1].sources[0])]
@@ -1113,7 +1129,8 @@ class CoreAcceptance(unittest.TestCase):
             ("vector", None, None, True),
             ("image", "ocr_image_source_region", None, True),
             ("image", "review_source_region", "即测即评（扫码答题）", True),
-            ("image", "verified_source_region", "QR Code", True),
+            ("image", "verified_source_region", "unrelated OCR", True),
+            ("image", "ocr_region_needs_review", "QR Code", False),
             ("image", "ocr_chart_source_region", None, False),
             ("image", "ocr_region_needs_review", None, False),
             ("page", "review_source_image", None, False),
@@ -1126,6 +1143,9 @@ class CoreAcceptance(unittest.TestCase):
                 page = Page(number=1, width=500, height=700, rotation=0, blocks=[block])
                 book = Book(revision="0" * 64, source_sha256="1" * 64, title="Test", language="zh",
                             rights="Original test fixture", pages=[page])
+                if reason in ("verified_source_region", "review_source_region"):
+                    inset = SourceRef(page=1, bbox=(29, 51, 82, 104))
+                    page.proposals = [Proposal(engine="mineru", version="test", kind="aside_text", source=inset)]
                 dom = ET.fromstring(page_xhtml(book, page))
                 self.assertEqual(dom.find(".//{*}img").get("width"), "96" if sized else None)
                 self.assertNotIn("figure-caption", page_xhtml(book, page))

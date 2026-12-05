@@ -28,15 +28,19 @@ def verify(job_dir, bundle_dir, settings):
         record = history[-1]
         text_review = record.get("pages") and all(not change["preserved"] and not change["omitted"] and not change["blank"]
                                                    for change in record["pages"].values())
-        if not ("scan_revision" in record or record.get("source_crops") or text_review):
+        if not ("scan_revision" in record or record.get("source_crops") or record.get("page_crops") or text_review):
             break
         followups.append(history.pop())
     for record in reversed(followups):
-        for crop in record.get("source_crops", ()):
-            if not crop.get("block") or not crop.get("bbox"):
-                raise ValueError("Cannot verify a later crop without its target and PDF rectangle")
-            page_crops = crops_by_page.setdefault(record["page"], {})
-            page_crops[crop["block"]] = {**page_crops.get(crop["block"], {}), **crop}
+        later_crops = record.get("page_crops", {})
+        if record.get("source_crops"):
+            later_crops = {record["page"]: record["source_crops"]}
+        for number, additions in later_crops.items():
+            page_crops = crops_by_page.setdefault(int(number), {})
+            for crop in additions:
+                if not crop.get("block") or not crop.get("bbox"):
+                    raise ValueError("Cannot verify a later crop without its target and PDF rectangle")
+                page_crops[crop["block"]] = {**page_crops.get(crop["block"], {}), **crop}
     if review["source"] != book.source_sha256 or not history or review["parent"] != history[-1]["parent"]:
         raise ValueError("Review does not correspond to the original PDF and parent revision")
     pages = {}

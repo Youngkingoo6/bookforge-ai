@@ -197,8 +197,7 @@ def _concept_column_labels(rows, blocks, boxes):
     sides = ("column-left", "column-middle", "column-right")
     for row in rows:
         keys = [key for lane in row for key in lane]
-        if any(blocks[key].kind == "heading" and re.fullmatch(r"(?:\d+\s+)?关键概念", (blocks[key].text or "").strip())
-               for key in keys):
+        if len(keys) == 1 and blocks[keys[0]].kind == "heading":
             anchors = None
             bottom = max(boxes[key][3] for key in keys)
             continue
@@ -212,7 +211,8 @@ def _concept_column_labels(rows, blocks, boxes):
             continue
         if anchors is None:
             anchors = [boxes[lane[0]][0] for lane in row]
-            if len(anchors) != 3 or any(b - a < .12 for a, b in zip(anchors, anchors[1:])):
+            if (len(anchors) != 3 or any(b - a < .12 for a, b in zip(anchors, anchors[1:]))
+                    or any(boxes[key][2] - boxes[key][0] > .29 for key in keys)):
                 bottom = None
                 continue
         matched = {key: side for key in keys for side, left in zip(sides, anchors)
@@ -270,9 +270,22 @@ def _parallel_prose(row, blocks, boxes):
     return True
 
 
-def _is_tall_survey(block, box):
-    return (block.kind == "image" and block.reason in ("verified_source_region", "review_source_region")
-            and (block.label or "").startswith("专家看法") and box[3] - box[1] >= .5)
+def _is_tall_survey(block, box, proposals):
+    if (block.kind != "image" or box[3] - box[1] < .5
+            or block.reason not in ("verified_source_region", "review_source_region")):
+        return False
+    if block.layout == "survey-panel":
+        return True
+    # Old reviewed crops have no role. Repeated inset plots in the source
+    # distinguish a tall survey panel from a photograph or standalone code.
+    x, y, r, bottom = block.asset.source.bbox
+    plots = sorted((p.source.bbox for p in proposals if p.kind in ("image", "chart")
+                    and y < p.source.bbox[1] < p.source.bbox[3] < bottom
+                    and x < p.source.bbox[0] < p.source.bbox[2] < r
+                    and .14 < (p.source.bbox[2] - p.source.bbox[0]) / (r - x) < .65
+                    and abs(p.source.bbox[0] + p.source.bbox[2] - x - r) < .26 * (r - x)),
+                   key=lambda rect: rect[1])
+    return any(second[1] > first[3] for first, second in zip(plots, plots[1:]))
 
 
 def _survey_panel_rows(rows, panels, blocks, boxes):
@@ -321,7 +334,7 @@ def _page_bands(page, layout):
         for row in rows:
             if len(row) > 1 and any(blocks[key].text for lane in row for key in lane):
                 panels.update(lane[0] for lane in row if len(lane) == 1
-                              and _is_tall_survey(blocks[lane[0]], boxes[lane[0]]))
+                              and _is_tall_survey(blocks[lane[0]], boxes[lane[0]], page.proposals))
         if panels:
             rows = _survey_panel_rows(rows, panels, blocks, boxes)
     picture_classes = dict.fromkeys(standalone_picture_ids(page), "standalone-picture")

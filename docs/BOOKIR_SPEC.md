@@ -18,6 +18,8 @@ BookIR 是解析引擎和 EPUB 导出之间的版本化中间层。所有事实�
 
 转换核心使用 **BookIR 1.0**。模型定义在 `bookforge/ir.py`，可用 `Book.model_json_schema()` 导出机器可读规范。根对象以原 PDF SHA-256 绑定文档，区域引用继承同一哈希。页的块数组保存内容和来源，块可以引用多个区域，人工审阅的修订持有父修订哈希。每个块仅允许一种导出表现，解析器候选保存在独立 `proposals` 数组中。`omissions` 可记录装饰、已转录标题的底图、空白扫描页和省略的页边内容的原页坐标及原因。历史 `note_order` 保存已调整的注释顺序，使用每条注释的首块 ID。文字和图像按 [全书转换标准](CONVERSION_STANDARD.md) 处理。BookIR 仍可读取历史版本中的结构化表格。图像资源以实际字节 SHA-256 命名。
 
+栏目图标用块的 `layout=section-icon` 标记，按来源框确认的完整调查图用 `layout=survey-panel` 标记。图片的 `label` 用作替代文字。旧修订可从保留的原页候选框恢复图文排版。
+
 人工删除整行后，若整块内容被移除，`omissions` 以 `review_line_removed` 保留来源坐标。若该块是目录目标，目录暂时指向原 PDF 对应的页锚点，撤销时恢复块锚点。最后一个内容块经人工删行后可保留空白页。
 
 生成修订时集中计算原书版式。页的 `structure.rows` 依次保存按原页比例划分的横向行、从左到右的各列以及各列中的块 ID。每个块恰好出现一次。`structure.page_references` 保存双栏目录中含引用页码的块 ID。两列条目由同一排保存，预览和 EPUB 在对应列内右对齐这些页码。历史的栏位、注释、印刷页码和图注标记仍可读取。普通行按设置的优先级应用两端对齐、宽行靠左和左右留白判断，再由流式 CSS 分配列宽和间距。`note_groups` 保存边注与脚注的分组和顺序。渲染时按组排到同页正文之后、印刷页脚之前，每块沿用原 ID 和来源坐标。旧修订缺少脚注标记时，按 OCR 页脚注候选与内容块的来源框补认。`structure.row_overlap`、`structure.column_overlap`、`structure.column_continuation_gap` 和 `structure.footer_region_start` 记录生成 `rows` 时使用的阈值。历史修订缺少行、页码引用字段或阈值，以及当前阈值与保存值不同时，都会按当前配置重新计算该页分组。`first_line_indent` 保留从原图推断的缩进，渲染时可使用这一数值、关闭自动缩进或应用固定值。

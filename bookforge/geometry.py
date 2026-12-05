@@ -13,13 +13,12 @@ def same_row_gap(left, right, page_width):
     return (right[0] - left[2]) / page_width
 
 
-def article_label(text):
-    label = "".join((text or "").casefold().split())
-    return label in {"新闻摘录", "案例研究", "newsexcerpt", "newsexcerpts", "casestudy", "casestudies"}
-
-
 def article_icon_matches(icon, label, width, height, layout=LAYOUT):
     gap = same_row_gap(icon, label, width)
-    return (gap is not None and gap <= layout.section_icon_gap
+    w, h = icon[2] - icon[0], icon[3] - icon[1]
+    label_h = label[3] - label[1]
+    return (.7 * h <= w <= 1.4 * h and h >= max(1.5 * label_h, .033 * height)
+            and icon[1] <= (label[1] + label[3]) / 2 <= icon[3]
+            and gap is not None and gap <= layout.section_icon_gap
             and icon[2] - icon[0] <= layout.section_icon_width * width
             and icon[3] - icon[1] <= layout.section_icon_height * height)

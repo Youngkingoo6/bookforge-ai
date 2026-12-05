@@ -25,8 +25,8 @@ from .notes import classify_margin_notes, edit_note, margin_number_ids, page_wit
 from .review import active_page_changes, delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "39"
-EXPORTER_VERSION = "53"
+EXTRACTOR_VERSION = "40"
+EXPORTER_VERSION = "56"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
     "font-weight": r"normal|bold|[1-9]00",
@@ -738,7 +738,11 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
             _json(directory / "quality.json", {**_report(book), "standard_review": {
                 "pages_scanned": len(book.pages), "changes": changes, "outline_entries": len(book.outline),
             }})
-            _json(directory / "review.json", {"parent": parent, "pages": changes})
+            record = {"parent": parent, "pages": changes}
+            page_crops = {n: patch["source_crops"] for n, patch in confirmed.items() if patch.get("source_crops")}
+            if page_crops:
+                record["page_crops"] = page_crops
+            _json(directory / "review.json", record)
             _replace_directory(directory, workspace / "revisions" / revision)
             return book
 

@@ -1,0 +1,44 @@
+{
+  "source_sha256": "012c7f4180ec1f92478fc6fea01cb8919f9c40c885bb461068ecbeb371b00ce1",
+  "parent": "39af14f5bc60a2ca0bde02ebe83deda0bc477719f12464dddc0a6d56990bd2c4",
+  "revision": "221d964bacd7315766852bf1ef849522f5668028737e46b6d17aa77f5376dcec",
+  "recover_regions": false,
+  "patch": {
+    "353": {
+      "source_crops": [
+        {
+          "block": "p353-1",
+          "bbox": [
+            40.79280090332031,
+            69.50896453857422,
+            83.23440551757812,
+            111.88026428222656
+          ],
+          "label": "栏目标志",
+          "layout": "section-icon"
+        }
+      ]
+    },
+    "397": {
+      "source_crops": [
+        {
+          "block": "p397-10",
+          "cover": [
+            "p397-12",
+            "p397-13",
+            "p397-14",
+            "p397-15"
+          ],
+          "bbox": [
+            237.901611328125,
+            66.0177001953125,
+            432.6056213378906,
+            236.47735595703125
+          ],
+          "layout": "survey-panel",
+          "label": "调查图组"
+        }
+      ]
+    }
+  }
+}

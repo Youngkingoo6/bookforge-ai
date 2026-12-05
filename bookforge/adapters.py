@@ -20,15 +20,11 @@ NO_TEXT_REPORT = re.compile(
 )
 
 
-def ocr_reports_no_text(text):
-    return NO_TEXT_REPORT.fullmatch(" ".join(text.split())) is not None
-
-
 def unreadable_ocr_text(text):
     # Some engines report a missing transcription as a standalone line in a larger box.
     if not text.strip() or any(NO_TEXT_LINE.fullmatch(line.strip()) for line in text.splitlines()):
         return True
-    return ocr_reports_no_text(text)
+    return NO_TEXT_REPORT.fullmatch(" ".join(text.split())) is not None
 
 
 def read_document(path: Path, engine: str):

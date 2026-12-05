@@ -60,7 +60,7 @@ class Block(BaseModel):
     annotation: Literal["margin", "footnote"] | None = None
     folio: Literal["label", "number"] | None = None
     caption_for: BlockId | None = None
-    layout: Column | SectionTitle | Literal["section-icon"] | None = None
+    layout: Column | SectionTitle | Literal["section-icon", "survey-panel"] | None = None
 
     @model_validator(mode="after")
     def valid_representation(self):

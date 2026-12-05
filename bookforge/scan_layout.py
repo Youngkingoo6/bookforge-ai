@@ -6,14 +6,12 @@ from math import isclose
 
 import pymupdf as pdf
 
-from .adapters import ocr_reports_no_text
-from .geometry import SOURCE_CROP_PADDING, article_icon_matches, article_label
+from .geometry import SOURCE_CROP_PADDING, article_icon_matches
 from .ir import SECTION_TITLES, PageStructure
 from .layout_settings import LAYOUT
 from .notes import group_notes
 
 
-SURVEY_CREDIT = re.compile(r"^资料[来采]源\s*[:：]\s*IGM\s*Economic\s*Experts\s*Panel\b", re.I)
 PAGE_REFERENCE = re.compile(r"(?m)^(.+?)([^\S\n]+)([0-9]{1,4})([^\S\n]*)(\n|$)")
 
 
@@ -30,22 +28,43 @@ def survey_panel_crops(page):
     width, height = page.width, page.height
     boxes = {block.id: pdf.Rect(bounds(block)) for block in blocks}
     crops = []
-    for credit in (block for block in blocks if block.text and SURVEY_CREDIT.match(block.text.strip())):
-        credit_box = boxes[credit.id]
-        if credit_box.x0 < .48 * width:
-            continue
-        headers = [
-            block for block in blocks if block.kind == "image" and not block.annotation
-            and .27 * width < boxes[block.id].width < .46 * width
-            and .47 * width <= boxes[block.id].x0 <= credit_box.x0 + .006 * width
-            and boxes[block.id].x1 >= credit_box.x1
-            and boxes[block.id].y0 + .065 * height < credit_box.y0 <= boxes[block.id].y0 + .77 * height
-            and boxes[block.id].y1 <= credit_box.y1 + .003 * height
-        ]
-        if not headers:
-            continue
-        anchor = min(headers, key=lambda block: boxes[block.id].y0)
+    # Follow a column-width banner, inset question and centred plot(s) down
+    # to the small aligned credit line. A book may print this in either column.
+    for anchor in blocks:
         frame = boxes[anchor.id]
+        if (anchor.kind != "image" or anchor.annotation or not .27 * width < frame.width < .46 * width
+                or not .018 * height < frame.height < .065 * height):
+            continue
+        inset = [b for b in blocks if b.id != anchor.id and not (b.annotation or b.folio)
+                 and frame.x0 < boxes[b.id].x0 < boxes[b.id].x1 < frame.x1
+                 and frame.y1 - 1 <= boxes[b.id].y0 < frame.y0 + .77 * height]
+        inset.sort(key=lambda b: boxes[b.id].y0)
+        if not inset:
+            continue
+        first = boxes[inset[0].id]
+        if (inset[0].kind != "text" or first.y0 - frame.y1 > .014 * height
+                or first.width < .65 * frame.width):
+            continue
+        bottom = frame.y1
+        credit = None
+        last_plot_end = None
+        for block in inset:
+            rect = boxes[block.id]
+            if rect.y0 - bottom > .035 * height or block.kind == "heading":
+                break
+            if (block.kind == "image" and .14 * frame.width <= rect.width <= .65 * frame.width
+                    and abs(rect.x0 + rect.x1 - frame.x0 - frame.x1) < .26 * frame.width):
+                last_plot_end = rect.y1
+                credit = None
+            elif (block.kind == "text" and last_plot_end is not None
+                  and -.003 * height <= rect.y0 - last_plot_end <= .018 * height
+                  and abs(rect.x0 - first.x0) <= .015 * width and rect.width >= .55 * frame.width
+                  and rect.height <= .03 * height):
+                credit = block
+            bottom = max(bottom, rect.y1)
+        if credit is None:
+            continue
+        credit_box = boxes[credit.id]
         area = pdf.Rect(frame.x0 - 2, frame.y0 - 3, frame.x1 + 2, credit_box.y1 + 8)
         for omission in page.omissions:
             margin = pdf.Rect(omission.source.bbox)
@@ -62,7 +81,7 @@ def survey_panel_crops(page):
                 for block in blocks if block.id not in covered and not block.folio):
             continue
         crops.append({"block": anchor.id, "cover": sorted(covered - {anchor.id}),
-                      "bbox": list(area), "label": "专家看法"})
+                      "bbox": list(area), "layout": "survey-panel", "label": "调查图组"})
     return crops
 
 
@@ -75,14 +94,23 @@ def standalone_picture_ids(page):
     """Use source provenance to distinguish illustrations from image-based OCR fallbacks."""
     charts = [pdf.Rect(p.source.bbox) for p in page.proposals if p.kind in ("chart", "table")]
     images = [pdf.Rect(p.source.bbox) for p in page.proposals if p.kind == "image"]
-    margin_art = [pdf.Rect(p.source.bbox) for p in page.proposals
-                  if p.kind == "aside_text" and ocr_reports_no_text(p.text)]
-    section_labels = [bounds(b) for b in page.blocks if article_label(b.text) or b.text == "参考资料"]
+    inset_art = [pdf.Rect(p.source.bbox) for p in page.proposals if p.kind in ("image", "header", "aside_text")]
+    # A tall, narrow image retained at the outer edge uses its printed width.
+    # A transcription failure alone says nothing about its display size.
+    margin_art = []
+    for proposal in page.proposals:
+        if proposal.kind == "aside_text":
+            region = pdf.Rect(proposal.source.bbox)
+            if (region.height >= 2 * region.width and region.width <= .12 * page.width
+                    and (region.x1 <= .25 * page.width or region.x0 >= .75 * page.width)):
+                margin_art.append(region)
+    section_labels = [bounds(b) for b in page.blocks if b.kind == "heading"]
+    section_labels.extend(p.source.bbox for p in page.proposals if p.kind == "header")
     pictures = set()
     for block in page.blocks:
         if block.kind not in ("image", "vector") or block.layout == "section-icon" or block.annotation:
             continue
-        if block.reason == "review_preserved_qr" or re.search(r"二维码|扫码答题|\bQR\s*code\b", block.label or "", re.I):
+        if block.reason == "review_preserved_qr":
             pictures.add(block.id)
             continue
         frame = pdf.Rect(block.asset.source.bbox)
@@ -97,6 +125,16 @@ def standalone_picture_ids(page):
         elif block.reason in ("review_source_region", "verified_source_region") and any(
                 (frame & image).get_area() >= .85 * max(frame.get_area(), image.get_area()) for image in images):
             pictures.add(block.id)
+        elif (block.reason in ("review_source_region", "verified_source_region")
+              and frame.width <= .2 * page.width and .65 <= frame.width / frame.height <= 1.05):
+            # A verified small illustration can include its printed prompt above or below.
+            # Some OCR engines describe the whole graphic as a header or a side note.
+            if any((frame + (-1, -1, 1, 1)).contains(region)
+                   and .85 <= region.width / region.height <= 1.15
+                   and region.width >= .5 * frame.width
+                   and abs(region.x0 + region.x1 - frame.x0 - frame.x1) <= .20 * frame.width
+                   for region in inset_art):
+                pictures.add(block.id)
     return pictures
 
 
@@ -117,6 +155,7 @@ def figure_caption_links(page, rows, boxes, layout):
                     continue
                 left, _, right, bottom = boxes[key]
                 pending = None
+                marked_caption = False
                 for candidate in lane[index + 1:]:
                     block = blocks[candidate]
                     if (block.kind != "text" or block.annotation or block.folio
@@ -128,16 +167,20 @@ def figure_caption_links(page, rows, boxes, layout):
                         if not (left <= (x0 + x1) / 2 <= right and -.004 <= gap <= .035):
                             break
                         links[candidate] = key
+                        marked_caption = True
                         pending = None
                     elif abs(x0 - left) <= .012 and x1 <= right + .012 and -.004 <= gap <= .02:
-                        if re.match(r"^图片来源\s*[:：]", block.text.strip()):
+                        if (block.first_line_indent or block.layout or right - left >= .48
+                                or y1 - y0 > .05 or len(row) < 2):
+                            break
+                        if pending or marked_caption:
                             links[candidate] = key
                             if pending:
                                 links[pending] = key
                             break
-                        if pending:
-                            break
                         pending = candidate
+                        if candidate == lane[-1] and y1 - y0 <= .018 and len(lane) == 2:
+                            links[candidate] = key
                     else:
                         break
                     bottom = y1
