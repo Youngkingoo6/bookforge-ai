@@ -1,0 +1,260 @@
+{
+  "source_sha256": "012c7f4180ec1f92478fc6fea01cb8919f9c40c885bb461068ecbeb371b00ce1",
+  "parent": "0a7617c97ff60251c6dac24e2b10366419d5359577fd43894ebbaad59faa14a1",
+  "revision": "39af14f5bc60a2ca0bde02ebe83deda0bc477719f12464dddc0a6d56990bd2c4",
+  "pdf_pages": [
+    325,
+    566
+  ],
+  "blank_pages": [
+    418,
+    482
+  ],
+  "reading_pages": 240,
+  "pages_with_notes": 43,
+  "visible_note_groups": 61,
+  "patch": {
+    "337": {
+      "edits": {
+        "p337-12": {
+          "sources": [
+            {
+              "page": 337,
+              "bbox": [
+                295.57440185546875,
+                161.26519775390625,
+                432.0,
+                183.0009307861328
+              ],
+              "object_ref": null
+            }
+          ],
+          "text": "“我们是非营利组织——我们无意为之，但我们确实是！”"
+        }
+      },
+      "insertions": [
+        {
+          "before": "p337-12",
+          "block": {
+            "kind": "text",
+            "sources": [
+              {
+                "page": 337,
+                "bbox": [
+                  435.0,
+                  161.0,
+                  450.5,
+                  173.0
+                ]
+              }
+            ],
+            "text": "303",
+            "reason": "review_text_correction",
+            "annotation": "margin"
+          }
+        }
+      ]
+    },
+    "377": {
+      "edits": {
+        "p377-3": {
+          "bold_terms": [
+            "寡头"
+          ]
+        },
+        "p377-9": {
+          "text": "寡头:",
+          "annotation": "margin"
+        },
+        "p377-10": {
+          "annotation": "margin"
+        }
+      }
+    },
+    "386": {
+      "edits": {
+        "p386-1": {
+          "sources": [
+            {
+              "page": 386,
+              "bbox": [
+                38.0,
+                67.62151336669922,
+                213.36480712890625,
+                78.77558135986328
+              ],
+              "object_ref": null
+            }
+          ],
+          "text": "专业配镜师热烈地支持对广告的这些限制。"
+        }
+      },
+      "insertions": [
+        {
+          "before": "p386-1",
+          "block": {
+            "kind": "text",
+            "sources": [
+              {
+                "page": 386,
+                "bbox": [
+                  20.0,
+                  66.0,
+                  36.0,
+                  78.0
+                ]
+              }
+            ],
+            "text": "352",
+            "reason": "review_text_correction",
+            "annotation": "margin"
+          }
+        }
+      ]
+    },
+    "422": {
+      "edits": {
+        "p422-11": {
+          "annotation": "margin"
+        },
+        "p422-13": {
+          "bold_terms": [
+            "边际产量递减"
+          ]
+        }
+      }
+    },
+    "450": {
+      "edits": {
+        "p450-1": {
+          "sources": [
+            {
+              "page": 450,
+              "bbox": [
+                37.5,
+                82.0,
+                110.0,
+                117.0
+              ],
+              "object_ref": null
+            }
+          ],
+          "text": "工会:\n与雇主谈判工资和工作条件的工人协会。"
+        },
+        "p450-2": {
+          "annotation": "margin"
+        },
+        "p450-8": {
+          "bold_terms": [
+            "工会",
+            "罢工"
+          ]
+        },
+        "p450-9": {
+          "bold_terms": [
+            "效率工资"
+          ]
+        }
+      },
+      "insertions": [
+        {
+          "before": "p450-2",
+          "block": {
+            "kind": "text",
+            "sources": [
+              {
+                "page": 450,
+                "bbox": [
+                  38.0,
+                  120.0,
+                  110.0,
+                  155.0
+                ]
+              }
+            ],
+            "text": "罢工:\n工会有组织地从企业撤出劳动。",
+            "reason": "review_text_correction",
+            "annotation": "margin"
+          }
+        },
+        {
+          "before": "p450-2",
+          "block": {
+            "kind": "text",
+            "sources": [
+              {
+                "page": 450,
+                "bbox": [
+                  20.0,
+                  143.0,
+                  35.0,
+                  155.0
+                ]
+              }
+            ],
+            "text": "411",
+            "reason": "review_text_correction",
+            "annotation": "margin"
+          }
+        }
+      ]
+    },
+    "504": {
+      "edits": {
+        "p504-1": {
+          "sources": [
+            {
+              "page": 504,
+              "bbox": [
+                20.0,
+                146.0,
+                35.5,
+                157.0
+              ],
+              "object_ref": null
+            }
+          ],
+          "text": "462",
+          "annotation": "margin"
+        }
+      },
+      "insertions": [
+        {
+          "before": "p504-2",
+          "block": {
+            "kind": "text",
+            "sources": [
+              {
+                "page": 504,
+                "bbox": [
+                  20.5,
+                  207.5,
+                  35.5,
+                  218.0
+                ]
+              }
+            ],
+            "text": "463",
+            "reason": "review_text_correction",
+            "annotation": "margin"
+          }
+        }
+      ]
+    },
+    "515": {
+      "edits": {
+        "p515-11": {
+          "bold_terms": [
+            "发信号"
+          ]
+        },
+        "p515-14": {
+          "annotation": "margin"
+        },
+        "p515-15": {
+          "annotation": "margin"
+        }
+      }
+    }
+  }
+}

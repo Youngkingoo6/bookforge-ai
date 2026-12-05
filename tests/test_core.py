@@ -665,6 +665,27 @@ class CoreAcceptance(unittest.TestCase):
         classify_margin_notes(page)
         self.assertEqual([[b.id for b in group] for group in note_groups(page)], [[first.id, definition.id], [second.id]])
 
+    def test_margin_definition_overlaps_the_next_matching_paragraph(self):
+        def block(index, text, bbox, kind="text"):
+            return Block(id=f"p1-{index}", kind=kind, text=text, sources=[SourceRef(page=1, bbox=bbox)])
+
+        for short, heading_matches, anchor, expected in [
+                (False, False, True, True), (True, True, True, True),
+                (True, False, True, False), (False, False, False, False)]:
+            with self.subTest(short=short, heading_matches=heading_matches, anchor=anchor):
+                note = block(1, "发信号：有信息的一方披露私人信息。", (356, 560, 428, 623))
+                heading = block(2, "传递私人信息" + ("发信号" if heading_matches else ""),
+                                (38, 587, 196, 601), "heading")
+                body = block(3, "其中一种是发信号。" * (1 if short else 8), (57, 610, 345, 622))
+                blocks = [note, heading, body]
+                if anchor:
+                    blocks += [block(4, "逆向选择：原注。", (356, 176, 428, 220)),
+                               block(5, "本段介绍逆向选择。" * 8, (38, 175, 345, 235))]
+                page = Page(number=1, width=475, height=703, rotation=0, blocks=blocks)
+                classify_margin_notes(page)
+                self.assertEqual(note.annotation == "margin", expected)
+                self.assertEqual("发信号" in (body.bold_terms or []), expected)
+
     def test_concept_columns_use_printed_positions_and_stop_at_next_heading(self):
         def block(number, text, x, y, kind="text", side=None):
             return Block(id=f"p1-{number}", text=text, kind=kind, layout=side,

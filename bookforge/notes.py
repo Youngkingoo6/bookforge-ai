@@ -214,6 +214,22 @@ def _note_precedes_body(term, bottom, body, headings, page):
     )
 
 
+def _body_starting_inside_note(candidates, headings, term, x0, y0, x1, y1, page):
+    for item in candidates:
+        left, top, right, _ = item.sources[0].bbox
+        if (item.kind != "text" or item.annotation or term not in item.text
+                or right - left < .46 * page.width or not y0 < top < y1
+                or not .006 * page.width <= max(x0 - right, left - x1) <= .10 * page.width):
+            continue
+        # At the bottom of a page the introduction can consist of only one line.
+        if len(item.text) >= 45 or any(
+                term in h.text and y0 <= h.sources[0].bbox[1]
+                and 0 <= top - h.sources[0].bbox[3] <= .0175 * page.height
+                and h.sources[0].bbox[0] < right and h.sources[0].bbox[2] > left for h in headings):
+            return item
+    return None
+
+
 def _split_margin_prefix(block, original):
     """Locate a printed number separated from a marginal term by a visible gutter."""
     prefix = re.fullmatch(r"(\d{1,3})[ \t]+([^\s：:]{2,22}[：:](?:[ \t]*\n.+)?)", block.text.strip(), re.DOTALL)
@@ -296,19 +312,21 @@ def classify_margin_notes(page, *, original=None):
                      and item.sources[0].bbox[1] <= latest_body_start and item.sources[0].bbox[1] < y1), None)
         if body is not None:
             matches.append((block, following, term, body))
-        elif following is not None:
-            deferred.append((block, following, term, y1, beside))
+        else:
+            deferred.append((block, following, term, x0, y0, x1, y1, beside))
 
-    # A top-of-column definition can precede the paragraph where its term is introduced.
-    # Require an independently matched definition in the same margin and body paragraph.
-    anchors = {}
-    for block, _, _, body in matches:
-        anchors.setdefault(body.id, []).append(block.sources[0].bbox[0])
+    # Require independent evidence for a note that starts above its matching paragraph.
+    anchors = [(item.id, label.sources[0].bbox[0]) for label, _, _, item in matches]
     headings = [block for block in candidates if block.kind == "heading"]
-    for block, following, term, y1, beside in deferred:
-        left = block.sources[0].bbox[0]
-        body = next((item for item in beside if _note_precedes_body(term, y1, item, headings, page)
-                     and any(abs(left - anchor) <= same_left_edge for anchor in anchors.get(item.id, ()))), None)
+    for block, following, term, x0, y0, x1, y1, beside in deferred:
+        term_left = block.sources[0].bbox[0]
+        aligned = {identifier for identifier, left in anchors if abs(term_left - left) <= same_left_edge}
+        if not aligned:
+            continue
+        body = next((item for item in beside if following and item.id in aligned
+                     and _note_precedes_body(term, y1, item, headings, page)), None)
+        if body is None and (x1 <= .30 * page.width or x0 >= .70 * page.width):
+            body = _body_starting_inside_note(candidates, headings, term, x0, y0, x1, y1, page)
         if body is not None:
             matches.append((block, following, term, body))
 
