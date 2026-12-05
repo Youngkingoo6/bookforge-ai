@@ -17,14 +17,15 @@ import pymupdf as pdf
 
 from .adapters import ENGINES, read_document
 from .epub import page_xhtml, write_epub
-from .extract import ALLOWED_TEXT, _fallback, _image, build_book, digest_file, inspect_pdf, scan_text, uniform_region
+from .extract import (ALLOWED_TEXT, _fallback, _image, _padded, build_book, digest_file, inspect_pdf,
+                      ocr_source_crop, omit_solid_ocr_region, only_solid_ocr_regions, scan_text, unreadable_ocr_text)
 from .ir import Block, Book, OmittedRegion, OutlineEntry, SourceRef
 from .layout_settings import LAYOUT
 from .notes import classify_margin_notes, edit_note, margin_number_ids, page_without_numeric_margin_notes
 from .review import active_page_changes, delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
-EXTRACTOR_VERSION = "32"
+EXTRACTOR_VERSION = "33"
 EXPORTER_VERSION = "45"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
@@ -270,7 +271,7 @@ def _apply_crops(page, source_page, assets, crops, *, automatic=False):
         if rect.is_empty or not source_page.rect.contains(rect):
             raise ValueError("Review region is outside the original page")
         asset = _image(source_page, rect, assets, dpi=216)
-        number = max(int(block.id.rsplit("-", 1)[1]) for block in page.blocks) + 1
+        number = max((int(block.id.rsplit("-", 1)[1]) for block in page.blocks), default=0) + 1
         reason = "verified_source_region" if automatic else "review_source_region"
         layout = crop.get("layout", page.blocks[index].layout if target else None)
         block = Block(id=target or f"p{page.number}-{number}", kind="image", sources=[asset.source],
@@ -539,17 +540,29 @@ def revise(workspace, parent, page_number, *, order=None, use_source_image=False
         return book
 
 
-def _refine_page(book, page, original, assets, confirmed, recover_regions):
+def _refine_page(book, page, original, assets, confirmed, recover_regions, layout):
     edits = dict(confirmed.get("edits", {}))
     protected = [pdf.Rect(block.asset.source.bbox) for block in page.blocks if block.asset
                  and block.reason != "ocr_region_needs_review"]
     omissions = []
+    solid = {}
     for block in page.blocks if recover_regions else ():
         assigned = edits.get(block.id, {})
         if (assigned is None or set(assigned) - {"layout", "style"}
-                or block.id in confirmed.get("retain", ()) or not block.asset):
+                or block.id in confirmed.get("retain", ())):
             continue
-        if block.reason not in {"ocr_region_needs_review", "ocr_image_source_region"}:
+        if (block.reason == "ocr_transcription_review" and block.text and len(block.sources) == 1
+                and unreadable_ocr_text(block.text)):
+            source = block.sources[0]
+            bounds = pdf.Rect(source.bbox)
+            if omit_solid_ocr_region(original, bounds, layout):
+                solid[block.id] = source
+            else:
+                edits[block.id] = {**assigned, **ocr_source_crop(original, bounds, assets, "text"), "text": None,
+                                   "folio": None, "caption_for": None, "first_line_indent": None,
+                                   "align_page_numbers": None, "bold_terms": None}
+            continue
+        if not block.asset or block.reason not in {"ocr_region_needs_review", "ocr_image_source_region"}:
             continue
         rect = pdf.Rect(block.asset.source.bbox)
         matches = [proposal for proposal in page.proposals
@@ -562,11 +575,40 @@ def _refine_page(book, page, original, assets, confirmed, recover_regions):
                     edits[block.id] = {**assigned, "kind": "text", "text": value, "asset": None, "sources": [candidate.source],
                                        "reason": "ocr_transcription_review"}
                     continue
-        if (len(page.blocks) > 1 and not any(proposal.text.strip() for proposal in matches)
-                and uniform_region(original, rect)):
-            edits[block.id] = None
+        # New scans test the proposal itself, before adding the crop's safety margin.
+        bounds = pdf.Rect(matches[0].source.bbox) if len(matches) == 1 else rect
+        if len(matches) == 1 and rect != _padded(bounds, original):
+            bounds = rect
+        if omit_solid_ocr_region(original, bounds, layout):
+            solid[block.id] = SourceRef(page=page.number, bbox=tuple(bounds))
+    if solid and len(solid) == len(page.blocks):
+        if only_solid_ocr_regions(original, list(solid.values()), layout):
+            omissions.append(OmittedRegion(source=SourceRef(page=page.number, bbox=tuple(original.rect)),
+                                           reason="blank_scan"))
+        elif confirmed:
+            # Keep the original anchors for the caller's explicit page operations.
+            solid.clear()
+        else:
+            # A failed full-page recognition must still preserve ink outside the proposals.
+            page.blocks = _fallback(original, assets, "ocr_no_recoverable_regions")
+            for entry in book.outline:
+                if entry.target in solid:
+                    entry.target = f"page-{page.number}"
+            page.note_order = []
+            return {"reflowed": 0, "omitted": 0, "blank": False, "preserved": 1, "changed": True}
+    for identifier, source in solid.items():
+        edits[identifier] = None
+        omissions.append(OmittedRegion(source=source, reason="decorative_color_block"))
+    if solid:
+        page.note_order = [key for key in page.note_order if key not in solid]
+        for entry in book.outline:
+            if entry.target in solid:
+                entry.target = f"page-{page.number}"
+        for block in page.blocks:
+            if block.caption_for in solid:
+                block.caption_for = None
     for block in page.blocks:
-        if block.id in edits and edits[block.id] is None:
+        if block.id not in solid and block.id in edits and edits[block.id] is None:
             if not block.asset or block.kind not in ("image", "vector"):
                 raise ValueError(f"只能从此处省略经确认的装饰图块：{block.id}")
             reason = "decorative_icon" if block.reason == "review_preserved_icon" else "decorative_color_block"
@@ -632,8 +674,8 @@ def _refine_page(book, page, original, assets, confirmed, recover_regions):
     return {"reflowed": sum(edit is not None and edit.get("text") is not None for edit in edits.values())
                        + len(confirmed.get("insertions", ())),
             "omitted": len(omissions), "blank": bool(confirmed.get("blank")),
-            "preserved": len(crops) + sum(edit is not None and (edit.get("reason") or "").startswith("review_preserved_")
-                             for edit in edits.values()),
+            "preserved": len(crops) + sum(1 for edit in edits.values() if edit and
+                                          (edit.get("asset") or (edit.get("reason") or "").startswith("review_preserved_"))),
             "changed": bool(edits or omissions or duplicates or crops or confirmed.get("insertions")
                             or joins or confirmed.get("prefix"))}
 
@@ -645,7 +687,7 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
     if not recover_regions:
         inputs += ("layout-only",)
     revision = _key("conversion-standard", "2", EXTRACTOR_VERSION, layout.grouping_values(),
-                    parent, confirmed, *inputs)
+                    layout.unreadable_region, parent, confirmed, *inputs)
     with _lock(workspace):
         try:
             return read_revision(workspace, revision)[0]
@@ -665,7 +707,7 @@ def refine_book(workspace, parent, confirmed, *, outline=None, recover_regions=T
                     if page.excluded or (not recover_regions and page.number not in confirmed):
                         continue
                     result = _refine_page(book, page, original[page.number - 1], assets, confirmed.get(page.number, {}),
-                                          recover_regions)
+                                          recover_regions, layout)
                     if result.pop("changed"):
                         page.structure = None
                         changes[str(page.number)] = result

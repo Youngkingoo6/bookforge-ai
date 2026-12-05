@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 import pymupdf as pdf
 
-from bookforge.convert import _apply_page_source, export, prepare, read_revision, refine_book, restore_reviewed_layout, revise, undo_change
+from bookforge.convert import _apply_page_source, _refine_page, export, prepare, read_revision, refine_book, restore_reviewed_layout, revise, undo_change
 from bookforge.epub import epub_style, page_xhtml
 from bookforge.review import active_page_changes, describe_change, latest_manual_changes, review_chain
 from bookforge.extract import _scan_blocks, digest_file, scan_text
@@ -184,6 +184,81 @@ class CoreAcceptance(unittest.TestCase):
         self.assertEqual(crops[0]["cover"], ["p1-3", "p1-4", "p1-5"])
         page.blocks.insert(2, text_block(8, (220, 147, 310, 174), "Unrelated overlapping text"))
         self.assertEqual(survey_panel_crops(page), [])
+
+    def test_unreadable_ocr_uses_source_pixels_and_omits_only_solid_regions(self):
+        with TemporaryDirectory() as tmp, pdf.open() as document:
+            assets = Path(tmp)
+            page = document.new_page(width=200, height=220)
+            rows = [("header", "[No text]"), ("text", "no TEXT"), ("text", ""),
+                    ("footnote", "line 1\n[NO TEXT]"), ("text", "uncertain"),
+                    ("text", "There is no text here."), ("text", "[NO TEXT]")]
+            proposals = []
+            for i, (kind, text) in enumerate(rows):
+                y = 10 + i * 25
+                box = (10, y, 160, y + 20)
+                if i == 6:
+                    page.draw_rect(box, color=None, fill=(.1, .3, .6))
+                else:
+                    # Extremely pale strokes still count as content.
+                    page.draw_line((11, y+8), (55, y+8), color=(.99, .99, .99))
+                proposals.append(Proposal(engine="mineru", version="test", kind=kind, text=text,
+                                          confidence=.2 if i == 4 else None, source=SourceRef(page=1, bbox=box)))
+            omissions = []
+            blocks = _scan_blocks(page, assets, proposals, omissions)
+            self.assertEqual([b.kind for b in blocks], ["image"] * 5 + ["text"])
+            self.assertEqual(blocks[3].annotation, "footnote")
+            self.assertEqual(blocks[5].text, rows[5][1])
+            for block, proposal in zip(blocks[:5], proposals[:5], strict=True):
+                rect = pdf.Rect(block.asset.source.bbox)
+                self.assertTrue(rect.contains(pdf.Rect(proposal.source.bbox)))
+                self.assertEqual((assets / block.asset.filename).read_bytes(),
+                                 page.get_pixmap(clip=rect, dpi=block.asset.dpi).tobytes("png"))
+            self.assertEqual(omissions, [{"source": proposals[-1].source, "reason": "decorative_color_block"}])
+            keep = LAYOUT.model_copy(update={"unreadable_region": "keep_all"})
+            self.assertNotEqual(keep.extraction_values(), LAYOUT.extraction_values())
+            self.assertEqual(_scan_blocks(page, assets, proposals, [], layout=keep)[-1].kind, "image")
+
+            # Removing a plain background must not swallow a partly overlapping transcription.
+            graphic = proposals[-1].model_copy(update={"kind": "image"})
+            label = Proposal(engine="mineru", version="test", kind="text", text="Label",
+                             source=SourceRef(page=1, bbox=(10, 158, 160, 180)))
+            page.draw_line((12, 159), (45, 159))
+            self.assertEqual([b.text for b in _scan_blocks(page, assets, [graphic, label], [])], ["Label"])
+
+            # An old OCR placeholder also recovers during refinement, leaving a human correction intact.
+            old = [Block(id=f"p1-{i}", kind="text", text="[NO TEXT]", sources=[proposals[n].source], reason=reason)
+                   for i, (n, reason) in enumerate([(0, "ocr_transcription_review"), (1, "review_text_correction"),
+                                                     (6, "ocr_transcription_review")], 1)]
+            ir = Page(number=1, width=200, height=220, rotation=0, blocks=old, proposals=proposals)
+            book = Book(title="OCR", rights="", language="en", revision="0"*64, source_sha256="1"*64, pages=[ir])
+            _refine_page(book, ir, page, assets, {}, True, LAYOUT)
+            self.assertEqual([(b.id, b.kind) for b in ir.blocks], [("p1-1", "image"), ("p1-2", "text")])
+            self.assertEqual(ir.blocks[0].asset, blocks[0].asset)
+            self.assertEqual(ir.omissions[0].source, proposals[-1].source)
+
+    def test_solid_scan_leaves_no_image_and_unboxed_ink_keeps_full_page(self):
+        with TemporaryDirectory() as tmp, pdf.open() as document:
+            assets = Path(tmp)
+            original = document.new_page(width=100, height=120)
+            original.draw_rect(original.rect, color=None, fill=(.8, .9, .8))
+            box = (20, 30, 80, 50)
+            original.draw_rect(box, color=None, fill=(.2, .4, .6))
+            source = SourceRef(page=1, bbox=box)
+            proposals = [Proposal(engine="mineru", version="test", source=source, kind="text", text="No text")]
+            omissions = []
+            blocks = _scan_blocks(original, assets, proposals, omissions)
+            self.assertEqual(blocks, [])
+            self.assertEqual([o["reason"] for o in omissions], ["decorative_color_block", "blank_scan"])
+            page = Page(number=1, width=100, height=120, rotation=0, blocks=blocks, omissions=omissions)
+            book = Book(title="Blank", rights="", language="en", revision="0"*64, source_sha256="1"*64, pages=[page])
+            self.assertNotIn("<img", page_xhtml(book, page))
+            original.draw_line((25, 80), (60, 80))
+            for candidates in (proposals, []):
+                omissions = []
+                block, = _scan_blocks(original, assets, candidates, omissions)
+                self.assertEqual(block.kind, "page")
+                self.assertEqual(block.asset.source.bbox, tuple(original.rect))
+                self.assertEqual(omissions, [])
 
     def test_scan_restores_round_list_marks_without_changing_printed_dashes(self):
         with TemporaryDirectory() as tmp, pdf.open() as document:

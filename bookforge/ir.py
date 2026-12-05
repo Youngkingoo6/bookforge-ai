@@ -129,8 +129,8 @@ class Page(BaseModel):
         if self.outside_page_range:
             if self.blocks or self.proposals or not self.excluded:
                 raise ValueError("An unselected page has no converted content")
-        elif not self.blocks and not any(item.reason == "review_line_removed" for item in self.omissions):
-            raise ValueError("A page needs content or a recorded line deletion")
+        elif not self.blocks and not any(item.reason in {"review_line_removed", "blank_scan"} for item in self.omissions):
+            raise ValueError("An empty page needs a recorded line deletion or blank scan")
         if self.structure is not None and self.structure.rows is not None:
             layout_ids = [identifier for row in self.structure.rows for lane in row for identifier in lane]
             if (any(not row or any(not lane for lane in row) for row in self.structure.rows)

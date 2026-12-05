@@ -143,6 +143,11 @@ class LayoutSettings(BaseModel):
         .35, "列内间距", "同一列内相邻两个内容块之间的样式间距。",
         "页面间距", "em")
 
+    unreadable_region: Literal["omit_solid", "keep_all"] = _choice(
+        "omit_solid", "未识别文字的区域", "OCR 返回 No text、空文字或无法可靠转录时，按原 PDF 的识别框保留原图。"
+        "默认只省略像素颜色完全一致的区域。",
+        "下次转换 · OCR 原图回退", {"omit_solid": "保留原图，省略纯色块", "keep_all": "保留原图，包括纯色块"})
+
     section_icon_recovery: Literal["enabled", "disabled"] = _choice(
         "enabled", "栏目标志保留原图", "转换时保留栏目名左侧的图标，包括识别为 NEWS、「参考资料」旁的「图」，以及未读出文字的栏目图标。",
         "下次转换 · 栏目标志", {"enabled": "保留标志原图", "disabled": "沿用 OCR 结果"})
@@ -179,7 +184,7 @@ class LayoutSettings(BaseModel):
 
     def extraction_values(self):
         return self.model_dump(include={
-            "native_row_overlap", "native_column_gutter", "native_paragraph_line_offset",
+            "unreadable_region", "native_row_overlap", "native_column_gutter", "native_paragraph_line_offset",
             "section_icon_recovery", "section_icon_gap", "section_icon_width", "section_icon_height",
             "directory_table_recovery", "directory_table_edge_tolerance", "directory_table_rule_span",
         })

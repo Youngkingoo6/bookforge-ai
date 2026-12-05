@@ -12,13 +12,18 @@ import pymupdf as pdf
 from bookforge.convert import read_revision
 from bookforge.epub import epub_style, page_xhtml
 from bookforge.layout_settings import LayoutSettings
+from bookforge.review import review_chain
 
 
 def verify(job_dir, bundle_dir, settings):
     bundle = json.loads((bundle_dir / "manifest.json").read_bytes())
     book, _ = read_revision(job_dir, bundle["revision"])
     review = json.loads((job_dir / "whole-book-review.json").read_bytes())
-    if review["source"] != book.source_sha256 or review["parent"] != book.parent_revision:
+    history = review_chain(job_dir, book.revision)
+    # A rescan can adopt new OCR pages on top of the reviewed edition.
+    while history and "scan_revision" in history[-1]:
+        history.pop()
+    if review["source"] != book.source_sha256 or not history or review["parent"] != history[-1]["parent"]:
         raise ValueError("Review does not correspond to the original PDF and parent revision")
     pages = {}
     crops = 0

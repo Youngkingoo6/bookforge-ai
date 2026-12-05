@@ -22,6 +22,7 @@ ALLOWED_TEXT = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0
 UNRELIABLE = re.compile(r"[\ufffd\ue000-\uf8ff]|\(cid:\d+\)")
 OCR_TEXT = {"text", "doc_title", "paragraph_title", "header", "footer", "page_number", "captions",
             "footnotes", "footnote", "list", "reference", "quote", "aside_text", "page_footnote", "ref_text", "index"}
+NO_TEXT_LINE = re.compile(r"no\s+text|\[\s*no\s+text\s*\]", re.I)
 OCR_GRAPHICS = {"chart": "image", "image": "image", "table": "table", "formula": "formula"}
 DIAGRAM_INK = bytes(int(level < 180) for level in range(256))
 DIAGRAM_PAPER = bytes(int(level >= 218) for level in range(256))
@@ -244,8 +245,13 @@ def _scan_indent(raster, bounds, page):
     return None
 
 
+def unreadable_ocr_text(text):
+    # Some engines report a missing transcription as a standalone line in a larger box.
+    return not text.strip() or any(NO_TEXT_LINE.fullmatch(line.strip()) for line in text.splitlines())
+
+
 def scan_text(proposal, page_width, *, source_page=None):
-    if proposal.kind not in OCR_TEXT:
+    if proposal.kind not in OCR_TEXT or unreadable_ocr_text(proposal.text):
         return None
     value = _clean(proposal.text)
     value = OCR_SIMPLE_MATH.sub(
@@ -268,12 +274,32 @@ def scan_text(proposal, page_width, *, source_page=None):
     return value if value.strip() else None
 
 
-def uniform_region(page, rect):
-    """Require the entire region, including its edges, to have near-constant RGB values."""
-    if rect.width < 5 or rect.height < 5:
+def omit_solid_ocr_region(page, rect, layout):
+    if layout.unreadable_region != "omit_solid":
         return False
-    pixels = page.get_pixmap(clip=rect, dpi=144, colorspace=pdf.csRGB, alpha=False).samples
-    return all(max(channel) - min(channel) <= 8 for channel in (pixels[offset::3] for offset in range(3)))
+    raster = page.get_pixmap(clip=rect, dpi=216, colorspace=pdf.csRGB, alpha=False)
+    return raster.width > 0 and raster.height > 0 and raster.is_unicolor
+
+
+def ocr_source_crop(page, rect, assets, kind):
+    asset = _image(page, _padded(rect, page), assets, dpi=180)
+    reason = f"ocr_{kind}_source_region" if kind in OCR_GRAPHICS else "ocr_region_needs_review"
+    return {"kind": OCR_GRAPHICS.get(kind, "image"), "sources": [asset.source], "asset": asset, "reason": reason}
+
+
+def only_solid_ocr_regions(page, sources, layout):
+    if layout.unreadable_region != "omit_solid":
+        return False
+    raster = page.get_pixmap(dpi=216, colorspace=pdf.csRGB, alpha=False)
+    if raster.is_unicolor or not sources:
+        return raster.is_unicolor
+    # Check the remaining paper before dropping the last region. Unboxed ink needs a full-page crop.
+    masked = pdf.Pixmap(raster, 1)
+    for source in sources:
+        rect = pdf.Rect(source.bbox) * pdf.Matrix(3, 3)
+        masked.set_rect(rect.irect, (0, 0, 0, 0))
+    # All removed pixels are transparent. The remaining opaque pixels must have one color.
+    return masked.color_count() <= 2
 
 
 def _linked_text_region(page, rect, *, right_text_edge=None):
@@ -419,7 +445,17 @@ def _recover_reference_tables(page, blocks, proposals, candidates, layout):
 def _scan_blocks(page, assets, proposals, omissions, *, layout=settings.LAYOUT):
     if page.rotation or page.first_annot or page.first_widget:
         return _fallback(page, assets, "page_has_rotation_annotations_or_widgets")
-    regions = [(pdf.Rect(proposal.source.bbox) & page.rect, proposal) for proposal in proposals]
+    regions = []
+    flat = []
+    for proposal in proposals:
+        rect = pdf.Rect(proposal.source.bbox) & page.rect
+        if rect.is_empty:
+            continue
+        # A discarded graphic cannot preserve an overlapping transcription inside it.
+        if proposal.kind in OCR_GRAPHICS and omit_solid_ocr_region(page, rect, layout):
+            flat.append({"source": _source(page, rect), "reason": "decorative_color_block"})
+        else:
+            regions.append((rect, proposal))
     figure_frames = [rect for rect, proposal in regions if proposal.kind == "image"
                      and rect.width >= .45 * page.rect.width and rect.height >= 65
                      and any(child.kind in ("chart", "table") and rect.contains(inner)
@@ -442,9 +478,8 @@ def _scan_blocks(page, assets, proposals, omissions, *, layout=settings.LAYOUT):
     blocks = []
     reference_tables = {}
     raster = None
-    flat = []
     for index, (rect, proposal) in enumerate(regions):
-        if rect.is_empty or index in diagram_members:
+        if index in diagram_members:
             continue
         if index in linked_diagrams:
             asset = _image(page, _padded(linked_diagrams[index], page), assets, dpi=216)
@@ -459,13 +494,13 @@ def _scan_blocks(page, assets, proposals, omissions, *, layout=settings.LAYOUT):
             label_box, label = regions[index + 1]
             news_icon = proposal.text.strip().casefold() == "news" and article_label(label.text)
             reference_icon = proposal.kind == "header" and proposal.text.strip() == "图" and label.text.strip() == "参考资料"
-            untranscribed_icon = (proposal.kind in ("header", "image") and not proposal.text.strip()
+            untranscribed_icon = (proposal.kind in ("header", "image") and unreadable_ocr_text(proposal.text)
                                   and (article_label(label.text) or label.text.strip() == "参考资料"))
             square_icon = (.7 <= rect.width / rect.height <= 1.4 and rect.height >= 1.5 * label_box.height
                            and (reference_icon or untranscribed_icon))
             if ((news_icon or square_icon)
                     and article_icon_matches(rect, label_box, page.rect.width, page.rect.height, layout)
-                    and not (untranscribed_icon and uniform_region(page, rect))):
+                    and not (untranscribed_icon and omit_solid_ocr_region(page, rect, layout))):
                 asset = _image(page, _padded(rect, page), assets, dpi=180)
                 blocks.append({"kind": "image", "sources": [asset.source], "asset": asset,
                                "reason": "ocr_image_source_region", "layout": "section-icon"})
@@ -489,34 +524,32 @@ def _scan_blocks(page, assets, proposals, omissions, *, layout=settings.LAYOUT):
                     block["first_line_indent"] = _scan_indent(raster, rect, page)
                 blocks.append(block)
                 continue
-        region = _padded(rect, page)
-        if (proposal.kind in {"image", "header", "footer"} and not proposal.text.strip()
-                and not any(other.text and _overlap(original, rect) for original, other in regions)
-                and uniform_region(page, region)):
-            flat.append({"source": _source(page, region), "reason": "decorative_color_block"})
+        if proposal.kind not in OCR_GRAPHICS and omit_solid_ocr_region(page, rect, layout):
+            flat.append({"source": _source(page, rect), "reason": "decorative_color_block"})
             continue
-        asset = _image(page, region, assets, dpi=180)
-        kind = OCR_GRAPHICS.get(proposal.kind, "image")
-        reason = f"ocr_{proposal.kind}_source_region" if proposal.kind in OCR_GRAPHICS else "ocr_region_needs_review"
-        blocks.append({"kind": kind, "sources": [asset.source], "asset": asset, "reason": reason})
+        blocks.append(ocr_source_crop(page, rect, assets, proposal.kind))
         if proposal.kind in PAGE_FOOTNOTE_TYPES:
             blocks[-1]["annotation"] = "footnote"
         if proposal.kind == "table" and (entries := _reference_table_rows(proposal.text)):
             reference_tables[f"p{page.number + 1}-{len(blocks)}"] = rect, entries
     if not blocks:
+        if only_solid_ocr_regions(page, [item["source"] for item in flat], layout):
+            omissions.extend(flat)
+            omissions.append({"source": _source(page, page.rect), "reason": "blank_scan"})
+            return []
         return _fallback(page, assets, "ocr_no_recoverable_regions")
     omissions.extend(flat)
     result = [Block(id=f"p{page.number + 1}-{i}", **block) for i, block in enumerate(blocks, 1)]
     return _recover_reference_tables(page, result, proposals, reference_tables, layout)
 
 
-def _illustrated_cover(page):
+def _illustrated_cover(page, layout):
     if page.number != 0:
         return False
     sample = page.get_pixmap(dpi=24, colorspace=pdf.csRGB, alpha=False).samples
     pixels = zip(sample[::3], sample[1::3], sample[2::3], strict=True)
     coloured = sum(max(rgb) - min(rgb) > 32 and min(rgb) < 205 for rgb in pixels)
-    return coloured * 4 >= len(sample) // 3
+    return coloured * 4 >= len(sample) // 3 and not omit_solid_ocr_region(page, page.rect, layout)
 
 
 def _page_blocks(page, assets, proposals, headings, *, preserve_table_images=False, layout=settings.LAYOUT):
@@ -637,12 +670,12 @@ def build_book(path, assets, *, revision, source_hash, title, default_title, lan
                 for item in page.get_image_info()
             )
             if scanned:
-                blocks = (_fallback(page, assets, "illustrated_cover_preserved") if _illustrated_cover(page)
+                blocks = (_fallback(page, assets, "illustrated_cover_preserved") if _illustrated_cover(page, layout)
                           else _scan_blocks(page, assets, proposals[number], omissions, layout=layout))
             else:
                 blocks = _page_blocks(page, assets, proposals[number], headings[number],
                                       preserve_table_images=preserve_table_images, layout=layout)
-                if prefer_ocr and blocks[0].kind == "page" and proposals[number]:
+                if prefer_ocr and blocks[0].kind == "page":
                     blocks = _scan_blocks(page, assets, proposals[number], omissions, layout=layout)
             pages.append(Page(number=number, width=page.rect.width, height=page.rect.height,
                               rotation=page.rotation, blocks=blocks, proposals=proposals[number], omissions=omissions))
@@ -651,6 +684,10 @@ def build_book(path, assets, *, revision, source_hash, title, default_title, lan
         page_map = {page.number: page for page in pages}
         for level, label, number in toc:
             blocks = page_map[number].blocks
+            if not blocks:
+                outline.append(OutlineEntry(level=level, title=label, source=page_map[number].omissions[-1].source,
+                                            target=f"page-{number}"))
+                continue
             match = next((block for block in blocks if block.text and
                           " ".join(block.text.split()).casefold() == " ".join(label.split()).casefold()), blocks[0])
             outline.append(OutlineEntry(level=level, title=label, source=match.sources[0], target=match.id))
