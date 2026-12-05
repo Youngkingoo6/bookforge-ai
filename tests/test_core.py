@@ -487,6 +487,35 @@ class CoreAcceptance(unittest.TestCase):
             self.assertNotIn(number, [block.id for block in cleaned.pages[0].blocks])
             self.assertEqual(groups(cleaned), groups(original_order))
 
+    def test_margin_definition_retains_consecutive_ocr_lines(self):
+        def block(index, text, left, top, annotation=None):
+            return Block(id=f"p1-{index}", text=text, kind="text", annotation=annotation,
+                         sources=[SourceRef(page=1, bbox=(left, top, left + 65, top + 10))])
+
+        term = block(1, "边际成本:", 362, 493, "margin")
+        start = block(2, "额外一单位", 362, 505, "margin")
+        page = Page(number=1, width=480, height=700, rotation=0, blocks=[term, start])
+        other_column = block(3, "相邻栏文字", 260, 516)
+        middle = block(4, "产量所带", 363, 516)
+        end = block(5, "来的总成本增加量。", 362, 527)
+        separate = block(6, "另一行", 362, 538)
+        page.blocks.extend([other_column, middle, end, separate])
+        page.structure = page_structure(page).model_copy(update={"note_groups": [[term.id, start.id]]})
+        book = Book(title="边注", rights="", language="zh", revision="0"*64, source_sha256="1"*64, pages=[page])
+        for structure in (page.structure, None):
+            page.structure = structure
+            dom = ET.fromstring(page_xhtml(book, page))
+            group = dom.find(".//*[@class='note-group']")
+            self.assertEqual("".join(group.itertext()), "边际成本:额外一单位产量所带来的总成本增加量。")
+            for item in [term, start, middle, end]:
+                self.assertEqual(len(dom.findall(f".//*[@id='{item.id}']")), 1)
+                self.assertIsNotNone(group.find(f".//*[@id='{item.id}']"))
+            for item in [other_column, separate]:
+                self.assertIsNone(group.find(f".//*[@id='{item.id}']"))
+                self.assertIsNotNone(dom.find(f".//*[@id='{item.id}']"))
+        middle.text = "另一个术语:"
+        self.assertEqual([[x.id for x in g] for g in note_groups(page)], [[term.id, start.id]])
+
     def test_single_margin_block_with_wrapped_definition(self):
         def block(key, text, bbox):
             return Block(id=key, kind="text", text=text, sources=[SourceRef(page=1, bbox=bbox)])

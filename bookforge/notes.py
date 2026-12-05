@@ -33,6 +33,37 @@ def _definition(term, candidate, page, *, require_annotation=True):
             and -.003 * page.height <= next_y - end <= .0145 * page.height)
 
 
+def _attach_definition_continuations(page, groups):
+    """Recover OCR lines following an unfinished definition in the same narrow margin."""
+    if not groups:
+        return groups
+    grouped = {b.id for group in groups for b in group}
+    candidates = [b for b in page.blocks if b.id not in grouped and b.kind == "text" and b.text
+                  and not (b.annotation or b.caption_for or b.folio or b.layout or b.align_page_numbers)
+                  and len(b.sources) == 1 and b.sources[0].bbox[2] - b.sources[0].bbox[0] <= .22 * page.width
+                  and not _margin_number(b.text) and not re.match(r"^[^\n：:]{1,30}[：:]", b.text.strip())]
+    for group in groups:
+        term = group[0]
+        if term.annotation != "margin" or not re.match(r"^[^\s：:]{1,22}[：:]", (term.text or "").strip()):
+            continue
+        last = group[-1]
+        while last.text and not re.search(r"[。！？.!?：:][”’」』）)]*$", last.text.rstrip()):
+            left, _, right, bottom = last.sources[0].bbox
+            if right - left > .22 * page.width:
+                break
+            # A continuation starts on the next printed line. A new term or an
+            # ambiguous pair of blocks at that position must remain independent.
+            following = [b for b in candidates if _definition(last, b, page, require_annotation=False)
+                         and -.002 * page.height <= b.sources[0].bbox[1] - bottom <= .005 * page.height
+                         and abs(b.sources[0].bbox[0] - left) <= .006 * page.width]
+            if len(following) != 1:
+                break
+            last = following[0]
+            candidates.remove(last)
+            group.append(last)
+    return groups
+
+
 def group_notes(page, blocks=None):
     pending = sorted((_note_blocks(page) if blocks is None else blocks).values(), key=_position)
     groups = []
@@ -46,7 +77,8 @@ def group_notes(page, blocks=None):
                 group.append(following)
         groups.append(group)
     preferred = {identifier: position for position, identifier in enumerate(page.note_order)}
-    return sorted(groups, key=lambda group: preferred.get(group[0].id, len(preferred)))
+    groups.sort(key=lambda group: preferred.get(group[0].id, len(preferred)))
+    return _attach_definition_continuations(page, groups)
 
 
 def note_groups(page, structure=None):
@@ -54,7 +86,8 @@ def note_groups(page, structure=None):
     blocks = _note_blocks(page)
     if structure is None or {key for group in structure.note_groups for key in group} != blocks.keys():
         return group_notes(page, blocks)
-    return [[blocks[identifier] for identifier in group] for group in structure.note_groups]
+    groups = [[blocks[identifier] for identifier in group] for group in structure.note_groups]
+    return _attach_definition_continuations(page, groups)
 
 
 def _margin_number(text):

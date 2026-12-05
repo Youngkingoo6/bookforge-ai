@@ -79,7 +79,7 @@ class LayoutSettings(BaseModel):
         .82, "注释字号", "相对于正文字号，边注、脚注和插图说明共用此比例。",
         "页末注释", "%", minimum=.5, maximum=.99)
     note_flow: Literal["one_per_line", "continuous"] = _choice(
-        "one_per_line", "注释排列", "以一条完整注释为单位，同一条的术语与释义接排。",
+        "one_per_line", "注释排列", "同一条的术语与释义接排。OCR 将未完释义拆成多框时，同栏紧接的续行并入该条。",
         "页末注释", {"one_per_line": "每条另起一行", "continuous": "多条连续排"})
     note_wrap: Literal["auto", "preserve_breaks"] = _choice(
         "auto", "条内换行", "根据可用宽度自动换行，也可同时保留原文中的换行。",
