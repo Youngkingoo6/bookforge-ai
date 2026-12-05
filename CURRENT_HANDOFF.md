@@ -123,6 +123,8 @@ docker ps --filter label=com.docker.compose.project=bookforge --format '{{.Names
 
 ## 按问题找代码和数据
 
+排查识别文字正确但预览漏排，或 OCR 错字导致规则未命中时，见[OCR 文字如何影响排版](docs/CONVERSION_STANDARD.md#ocr-文字如何影响排版)。其中列出文字匹配条件、原页位置要求和对应代码。
+
 | 要查什么 | 从哪里开始 |
 | --- | --- |
 | GPU 绑定、任务领取、已保存与正在提取的页数 | [部署时选卡](scripts/configure_gpu_workers.py) → [分批、检查点、重试](workbench/worker.py) → [日志进度](workbench/progress.py) → [API](workbench/api.py) |
