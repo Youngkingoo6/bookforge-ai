@@ -1483,6 +1483,34 @@ class CoreAcceptance(unittest.TestCase):
                 page.proposals = [q for q in proposals if q.kind != "footer"]
                 self.assertIn("151", page_xhtml(book, page))
 
+    def test_plain_ocr_number_beside_section_icon_outside_printed_folio(self):
+        entries = [("194", "text", (23, 274, 36, 283)), ("202", "page_number", (41, 633, 58, 643)),
+                   ("经济学原理", "footer", (62, 633, 201, 643))]
+        blocks, proposals = [], []
+        for index, (text, kind, box) in enumerate(entries, 1):
+            source = SourceRef(page=1, bbox=box)
+            blocks.append(Block(id=f"p1-{index}", kind="text", text=text, sources=[source]))
+            proposals.append(Proposal(engine="mineru", version="test", kind=kind, source=source, text=text))
+        source = SourceRef(page=1, bbox=(40, 255, 81, 299))
+        asset = Asset(sha256="2"*64, media_type="image/png", source=source, method="render")
+        icon = Block(id="p1-4", kind="image", sources=[source], asset=asset, layout="section-icon")
+        page = Page(number=1, width=477, height=696, rotation=0, blocks=[*blocks, icon], proposals=proposals)
+        book = Book(title="边码", rights="", language="zh", revision="0"*64, source_sha256="1"*64, pages=[page])
+
+        def renders(layout=LAYOUT):
+            dom = ET.fromstring(page_xhtml(book, page, layout=layout))
+            self.assertEqual(dom.find(".//*[@id='p1-2']").text, "202")
+            self.assertIsNotNone(dom.find(".//*[@id='p1-4']"))
+            return dom.find(".//*[@id='p1-1']") is not None
+
+        self.assertFalse(renders())
+        self.assertTrue(renders(LAYOUT.model_copy(update={"numeric_margin_notes": "keep"})))
+        icon.layout = None
+        self.assertTrue(renders())
+        icon.layout = "section-icon"
+        page.proposals = proposals[:2]
+        self.assertTrue(renders())
+
     def test_number_beside_a_section_heading_uses_the_body_column_edges(self):
         def block(index, kind, text, bounds):
             return Block(id=f"p1-{index}", kind=kind, text=text, sources=[SourceRef(page=1, bbox=bounds)])

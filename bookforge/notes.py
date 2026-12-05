@@ -116,6 +116,17 @@ def _outside_printed_folio(box, folios, width):
                for left, top, right, _ in folios)
 
 
+def _beside_section_icon(box, page):
+    """An outer margin number can share the title row with a verified section icon."""
+    for block in page.blocks:
+        if block.layout != "section-icon":
+            continue
+        left, top, _, bottom = block.sources[0].bbox
+        if 0 <= left - box[2] <= .03 * page.width and top <= box[1] < box[3] <= bottom:
+            return True
+    return False
+
+
 def page_without_numeric_margin_notes(page, layout):
     if layout.numeric_margin_notes == "keep":
         return page
@@ -136,16 +147,19 @@ def page_without_numeric_margin_notes(page, layout):
                  if all(abs(x - y) <= .001 for x, y in zip(box, p.source.bbox))}
         if kinds == {"aside_text"}:
             omit.add(block.id)
-        elif (block.id in edge_numbers and kinds <= {"text", "page_number"}
-              and ((kinds == {"page_number"} and not block.layout and _outside_printed_folio(box, folios, page.width))
-                   or (box[1] < page.height * layout.footer_region_start
-                       and any(y0 <= (box[1] + box[3]) / 2 <= y1
-                               and max(x0 - box[2], box[0] - x1) >= .03 * page.width
-                               for x0, y0, x1, y1 in reference_rows)))
-              and not any(p.kind in ("image", "chart", "table", "formula", "index")
-                          and p.source.bbox[0] <= box[0] and p.source.bbox[1] <= box[1]
-                          and p.source.bbox[2] >= box[2] and p.source.bbox[3] >= box[3]
-                          for p in page.proposals)):
+            continue
+        if block.id not in edge_numbers or not kinds <= {"text", "page_number"}:
+            continue
+        outer_number = (not block.layout and _outside_printed_folio(box, folios, page.width)
+                        and (kinds == {"page_number"} or (kinds == {"text"} and _beside_section_icon(box, page))))
+        beside_prose = (box[1] < page.height * layout.footer_region_start
+                        and any(y0 <= (box[1] + box[3]) / 2 <= y1
+                                and max(x0 - box[2], box[0] - x1) >= .03 * page.width
+                                for x0, y0, x1, y1 in reference_rows))
+        if (outer_number or beside_prose) and not any(
+                p.kind in ("image", "chart", "table", "formula", "index")
+                and p.source.bbox[0] <= box[0] and p.source.bbox[1] <= box[1]
+                and p.source.bbox[2] >= box[2] and p.source.bbox[3] >= box[3] for p in page.proposals):
             omit.add(block.id)
     if not omit:
         return page

@@ -26,7 +26,7 @@ from .review import active_page_changes, delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
 EXTRACTOR_VERSION = "36"
-EXPORTER_VERSION = "49"
+EXPORTER_VERSION = "50"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
     "font-weight": r"normal|bold|[1-9]00",
