@@ -1454,6 +1454,35 @@ class CoreAcceptance(unittest.TestCase):
         self.assertIn("123*", kept)
         self.assertEqual(ET.fromstring(kept).find(".//*[@id='p1-8']").text, "0")
 
+    def test_lower_margin_number_above_a_separate_printed_folio(self):
+        def block(index, text, box):
+            return Block(id=f"p1-{index}", kind="text", text=text, sources=[SourceRef(page=1, bbox=box)])
+
+        for left_side in (False, True):
+            with self.subTest(left_side=left_side):
+                def bounds(x0, y0, x1, y1):
+                    return (480 - x1, y0, 480 - x0, y1) if left_side else (x0, y0, x1, y1)
+                amount = block(1, "7美元", bounds(383, 610, 409, 622))
+                number = block(2, "151", bounds(443, 611, 456, 620))
+                label = block(3, "第7章 市场效率", bounds(294, 640, 417, 650))
+                folio = block(4, "157", bounds(423, 641, 438, 650))
+                blocks = [amount, number, label, folio]
+                proposals = [Proposal(engine="mineru", version="test", kind=kind, source=b.sources[0], text=b.text)
+                             for b, kind in zip(blocks, ["text", "page_number", "footer", "page_number"])]
+                page = Page(number=1, width=480, height=700, rotation=0, blocks=blocks, proposals=proposals)
+                book = Book(title="数字边码", rights="", language="zh", revision="0"*64, source_sha256="1"*64, pages=[page])
+                dom = ET.fromstring(page_xhtml(book, page))
+                self.assertIsNone(dom.find(".//*[@id='p1-2']"))
+                for b in (amount, label, folio):
+                    self.assertEqual(dom.find(f".//*[@id='{b.id}']").text, b.text)
+                keep = LAYOUT.model_copy(update={"numeric_margin_notes": "keep"})
+                self.assertIn("151", page_xhtml(book, page, layout=keep))
+                chart = Proposal(engine="mineru", version="test", kind="chart", source=number.sources[0])
+                page.proposals = [*proposals, chart]
+                self.assertIn("151", page_xhtml(book, page))
+                page.proposals = [q for q in proposals if q.kind != "footer"]
+                self.assertIn("151", page_xhtml(book, page))
+
     def test_number_beside_a_section_heading_uses_the_body_column_edges(self):
         def block(index, kind, text, bounds):
             return Block(id=f"p1-{index}", kind=kind, text=text, sources=[SourceRef(page=1, bbox=bounds)])

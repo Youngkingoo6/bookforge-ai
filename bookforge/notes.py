@@ -93,6 +93,29 @@ def _margin_reference_rows(page):
     return rows
 
 
+def _printed_folio_boxes(page, layout):
+    """Find printed page numbers paired with an adjacent footer label on the same line."""
+    start = page.height * layout.footer_region_start
+    labels = [p.source.bbox for p in page.proposals if p.kind == "footer"
+              and p.text.strip() and p.source.bbox[1] >= start]
+    folios = []
+    for proposal in page.proposals:
+        if proposal.kind != "page_number" or not proposal.text.strip().isdecimal():
+            continue
+        box = proposal.source.bbox
+        if box[1] >= start and any(
+                min(box[3], label[3]) > max(box[1], label[1])
+                and 0 <= max(label[0] - box[2], box[0] - label[2]) < .05 * page.width for label in labels):
+            folios.append(box)
+    return folios
+
+
+def _outside_printed_folio(box, folios, width):
+    return any(box[3] < top and ((left > width / 2 and right < box[0])
+                                 or (right < width / 2 and left > box[2]))
+               for left, top, right, _ in folios)
+
+
 def page_without_numeric_margin_notes(page, layout):
     if layout.numeric_margin_notes == "keep":
         return page
@@ -103,6 +126,7 @@ def page_without_numeric_margin_notes(page, layout):
             for block in group if not (block.folio or block.caption_for)}
     edge_numbers = set(margin_number_ids(page))
     reference_rows = _margin_reference_rows(page) if edge_numbers else []
+    folios = _printed_folio_boxes(page, layout) if edge_numbers else []
     for block in page.blocks:
         if (block.id in grouped or block.folio or block.caption_for or block.align_page_numbers
                 or not _margin_number(block.text) or len(block.sources) != 1):
@@ -113,9 +137,11 @@ def page_without_numeric_margin_notes(page, layout):
         if kinds == {"aside_text"}:
             omit.add(block.id)
         elif (block.id in edge_numbers and kinds <= {"text", "page_number"}
-              and box[1] < page.height * layout.footer_region_start
-              and any(y0 <= (box[1] + box[3]) / 2 <= y1 and max(x0 - box[2], box[0] - x1) >= .03 * page.width
-                      for x0, y0, x1, y1 in reference_rows)
+              and ((kinds == {"page_number"} and not block.layout and _outside_printed_folio(box, folios, page.width))
+                   or (box[1] < page.height * layout.footer_region_start
+                       and any(y0 <= (box[1] + box[3]) / 2 <= y1
+                               and max(x0 - box[2], box[0] - x1) >= .03 * page.width
+                               for x0, y0, x1, y1 in reference_rows)))
               and not any(p.kind in ("image", "chart", "table", "formula", "index")
                           and p.source.bbox[0] <= box[0] and p.source.bbox[1] <= box[1]
                           and p.source.bbox[2] >= box[2] and p.source.bbox[3] >= box[3]
