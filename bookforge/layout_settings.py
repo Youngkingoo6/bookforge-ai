@@ -97,9 +97,9 @@ class LayoutSettings(BaseModel):
     captioned_image_size: Literal["source", "intrinsic", "fit"] = _choice(
         "source", "插图与二维码尺寸", "带图注的插图、独立插图和二维码共用此设置。默认按原 PDF 图框宽度显示，栏宽不足时等比缩小。",
         "插图与图注", {"source": "按原 PDF 尺寸", "intrinsic": "按原图像素", "fit": "适应栏宽"})
-    tall_survey_panels: Literal["reading_width", "columns"] = _choice(
-        "reading_width", "高幅专家调查图", "与正文并排、占原页高度至少一半的专家调查图可独占一行，按比例显示。",
-        "插图与图注", {"reading_width": "独占阅读行", "columns": "沿用原栏位"})
+    tall_survey_panels: Literal["responsive", "reading_width", "columns"] = _choice(
+        "responsive", "高幅专家调查图", "与正文并排、占原页高度至少一半的调查图，宽屏按原页栏宽并排，窄屏单栏显示。",
+        "插图与图注", {"responsive": "宽屏双栏、窄屏单栏", "reading_width": "独占阅读行", "columns": "沿用原栏位"})
 
     shared_left_tolerance: float = _rule(
         .005, "共享左边界误差", "连续文字行的最左与最右起始位置之差，占原页宽度。",

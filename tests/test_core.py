@@ -196,7 +196,7 @@ class CoreAcceptance(unittest.TestCase):
 
     def test_tall_survey_gets_its_own_row_without_resizing_other_illustrations(self):
         for role, height, mode, dedicated in [
-                ("survey-panel", 400, "reading_width", True), ("survey-panel", 400, "columns", False),
+                ("survey-panel", 400, "responsive", True), ("survey-panel", 400, "reading_width", True), ("survey-panel", 400, "columns", False),
                 ("survey-panel", 140, "reading_width", False), (None, 400, "reading_width", False)]:
             with self.subTest(role=role, height=height, mode=mode):
                 source = SourceRef(page=1, bbox=(240, 60, 435, 60 + height))
@@ -214,6 +214,12 @@ class CoreAcceptance(unittest.TestCase):
                 root = ET.fromstring(page_xhtml(book, page, layout=LAYOUT.model_copy(update={"tall_survey_panels": mode})))
                 panel = root.find(".//*[@class='page-band survey-panel-row']")
                 self.assertEqual(panel is not None, dedicated)
+                pair = root.find(".//*[@class='survey-pair']")
+                self.assertEqual(pair is not None, mode == "responsive")
+                if pair is not None:
+                    self.assertEqual([band.find(".//*[@id]").get("id") for band in pair],
+                                     [text.id, continuation.id, image.id])
+                    self.assertIn("grid-template-columns:minmax(0,190.000fr) minmax(0,195.000fr)", pair.get("style"))
                 if dedicated:
                     self.assertEqual([e.get("id") for e in panel.iter() if e.get("id")], [image.id])
                     self.assertEqual([e.get("id") for e in root.iter() if (e.get("id") or "").startswith("p1-")],

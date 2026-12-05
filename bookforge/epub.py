@@ -28,7 +28,7 @@ def epub_style(layout=LAYOUT):
 .page-band[data-align="center"] {{ justify-content: center; }}
 .page-band[data-align="right"] {{ justify-content: flex-end; }}
 .page-band[data-align="space-between"] {{ justify-content: space-between; }}
-.page-band + .page-band {{ margin-top: {_em(layout.row_gap)}; }}
+.page-band + .page-band, .page-band + .survey-pair, .survey-pair + .page-band, .survey-pair + .survey-pair {{ margin-top: {_em(layout.row_gap)}; }}
 .page-lane {{  min-width: 0; }}
 .page-item {{ min-width: 0; box-sizing: border-box; overflow-wrap: anywhere; }}
 .page-item + .page-item {{ margin-top: {_em(layout.item_gap)}; }}
@@ -49,6 +49,12 @@ def epub_style(layout=LAYOUT):
 .page-layout > * + [data-footer-start] {{ margin-top: auto; padding-top: {_em(layout.row_gap)}; }}
 .survey-panel-row > .page-lane {{ width: 100%; }}
 .survey-panel-row img {{ margin-inline: auto; }}
+@media (min-width: 30.01em) {{
+  .survey-pair {{ display: grid; align-items: start; gap: {_em(layout.row_gap)} {_em(layout.column_gap)}; }}
+  .survey-pair > .page-band {{ grid-column: 1 / -1; margin-top: 0; }}
+  .survey-pair > [data-survey-column="left"] {{ grid-area: 1 / 1; }}
+  .survey-pair > [data-survey-column="right"] {{ grid-area: 1 / 2; }}
+}}
 .flow-text {{ white-space: pre-wrap; }}
 h1.flow-text {{ font-size: {_em(layout.heading_font_size)}; line-height: {layout.heading_line_height:g}; }}
 .page-band.toc-columns, .page-band.text-columns {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }}
@@ -305,10 +311,11 @@ def _survey_panel_rows(rows, panels, blocks, boxes):
             result.append(adjacent)
     # A printed sentence may widen to a full line just below the survey.
     # Keep that continuation with its paragraph before displaying the tall image.
+    single_blocks = {row[0][0] for row in rows if len(row) == 1 and len(row[0]) == 1}
     for index in range(1, len(result) - 1):
         previous, panel, following = result[index - 1:index + 2]
         if (len(panel) != 1 or panel[0][0] not in panels or len(previous) != 1
-                or len(following) != 1 or len(following[0]) != 1):
+                or following[0][0] not in single_blocks):
             continue
         last, first = blocks[previous[0][-1]], blocks[following[0][0]]
         if (last.kind != "text" or first.kind != "text" or not last.text or not first.text
@@ -330,11 +337,18 @@ def _page_bands(page, layout):
     rows = _confirmed_columns(structure.rows, blocks, boxes, concept_labels)
     captions = figure_caption_links(page, rows, boxes, layout)
     panels = set()
-    if layout.tall_survey_panels == "reading_width":
+    pair_starts = {}
+    pair_ends = set()
+    if layout.tall_survey_panels != "columns":
         for row in rows:
             if len(row) > 1 and any(blocks[key].text for lane in row for key in lane):
-                panels.update(lane[0] for lane in row if len(lane) == 1
-                              and _is_tall_survey(blocks[lane[0]], boxes[lane[0]], page.proposals))
+                found = {lane[0] for lane in row if len(lane) == 1
+                         and _is_tall_survey(blocks[lane[0]], boxes[lane[0]], page.proposals)}
+                panels.update(found)
+                if layout.tall_survey_panels == "responsive" and len(row) == 2 and len(found) == 1:
+                    widths = [max(boxes[k][2] for k in lane) - min(boxes[k][0] for k in lane) for lane in row]
+                    pair_starts[row[0][0]] = " ".join(f"minmax(0,{width * page.width:.3f}fr)" for width in widths)
+                    pair_ends.add(row[1][0])
         if panels:
             rows = _survey_panel_rows(rows, panels, blocks, boxes)
     picture_classes = dict.fromkeys(standalone_picture_ids(page), "standalone-picture")
@@ -390,7 +404,18 @@ def _page_bands(page, layout):
         if row[0][0] in panels:
             classes += " survey-panel-row"
         dock = ' data-footer-start=""' if index == footer_start else ""
-        bands.append(f'<div class="{classes}" data-align="{alignment}"{dock}>{"".join(lanes)}</div>')
+        # Keep one copy in mobile reading order. A continuation between the two
+        # bands spans both printed columns on wide readers.
+        column = ""
+        if row[0][0] in pair_starts:
+            column = ' data-survey-column="left"'
+            tracks = pair_starts[row[0][0]]
+            bands.append(f'<div class="survey-pair" style="grid-template-columns:{tracks}">')
+        elif row[0][0] in pair_ends:
+            column = ' data-survey-column="right"'
+        bands.append(f'<div class="{classes}" data-align="{alignment}"{column}{dock}>{"".join(lanes)}</div>')
+        if row[0][0] in pair_ends:
+            bands.append("</div>")
     return "".join(bands), footer_start < len(rows)
 
 
