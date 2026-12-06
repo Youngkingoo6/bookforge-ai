@@ -3,10 +3,13 @@ import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { ArrowLeft, BookOpen, CheckCircle2, ChevronLeft, ChevronRight,
   Clock3, Download, FileText, FileUp, Library, ListTree, Plus, ScanLine, ShieldCheck, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
+import { KindleTransfer } from './KindleTransfer'
+import { Bookshelf } from './Bookshelf'
+import { ProjectDownload } from './ProjectDownload'
 import './styles.css'
 
 type Job = {
-  id: string; title: string; parser: string; status: string; action: string; pages: number | null;
+  id: string; title: string; author?: string; parser: string; status: string; action: string; pages: number | null;
   error: string | null; revision: string | null; downloads: string[];
   page_ranges?: [number, number][] | null;
   scan_mode?: ScanMode | null; scan_progress?: { completed: number; total: number };
@@ -317,6 +320,8 @@ function ProjectDashboard({ openProject }: { openProject: (project: Job) => void
             </span>
             <ChevronRight size={18} aria-hidden />
           </button>
+          {job.status === 'ready' && job.downloads.includes('book.azw3') &&
+            <ProjectDownload id={job.id} title={job.title} />}
           <IconButton label={`删除项目 ${job.title}`} disabled={job.status === 'running' || job.status === 'queued'}
             onClick={() => promptDelete(new Map([[job.id, job.title]]))}><Trash2 size={17} /></IconButton>
         </li>)}</ul>
@@ -1364,6 +1369,8 @@ function App() {
       <span className="app-label">{settingsPage ? SETTINGS_LABELS[settingsPage] : job ? '原文对照编辑器' : '电子书项目'}</span>
       <div className="top-actions"><span className={`connection ${online ? '' : 'offline'}`} role="status"><i />
         {online ? '本地服务在线' : '正在连接本地服务'}</span>
+        {!settingsPage && <a className="button secondary shelf-trigger" href="/?shelf=1">
+          <Library size={17} aria-hidden />书架</a>}
         {!settingsPage && <a className="button secondary settings-trigger" href={settingsUrl('system').href}
           target="_blank" rel="noopener" title="在新标签页打开设置"><SlidersHorizontal size={17} aria-hidden />设置</a>}
         {!settingsPage && !job && <button className="button primary" type="button" onClick={() => dialog.current?.showModal()}>
@@ -1390,14 +1397,20 @@ function App() {
                 setRescanOpen(true)
               }}>
                 <ScanLine size={16} />OCR 重新识别</button>}
-            {revision && job.status !== 'ready' && <button className="button primary"
-              disabled={busy || hasDraft} onClick={() => void act('export', { revision, kindle: true })}>
-              <Download size={16} />导出 EPUB 与 AZW3</button>}
-            {revision && job.status === 'ready' && <button className="button secondary"
-              disabled={busy || hasDraft} onClick={() => void act('export', { revision, kindle: true })}>重新导出</button>}
+            {revision && <form className="export-book" key={JSON.stringify([job.id, job.author])} onSubmit={event => {
+              event.preventDefault()
+              const author = String(new FormData(event.currentTarget).get('author') ?? '').trim()
+              void act('export', { revision, kindle: true, author })
+            }}>
+              <label>书籍作者<input name="author" defaultValue={job.author ?? ''} maxLength={300}
+                placeholder="按原书署名填写" disabled={busy} /></label>
+              <button className={`button ${job.status === 'ready' ? 'secondary' : 'primary'}`} type="submit"
+                disabled={busy || hasDraft}><Download size={16} />{job.status === 'ready' ? '重新导出' : '导出 EPUB 与 AZW3'}</button>
+            </form>}
             {job.downloads.filter(name => name === 'book.epub' || name === 'book.azw3').map(name =>
               <a key={name} className={`button ${name === 'book.epub' ? 'secondary' : 'primary'}`}
                 href={`/api/jobs/${job.id}/download/${name}`}><Download size={16} />{labels[name]}</a>)}
+            {job.downloads.includes('book.azw3') && <KindleTransfer key={job.id} job={job.id} />}
           </div>
         </div>
         {rescanOpen && <RescanDialog available={availableModes} busy={busy} error={error} onClose={() => setRescanOpen(false)}
@@ -1561,4 +1574,4 @@ function App() {
   </div>
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(new URLSearchParams(location.search).has('shelf') ? <Bookshelf /> : <App />)

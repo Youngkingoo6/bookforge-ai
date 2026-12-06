@@ -26,7 +26,7 @@ from .review import active_page_changes, delete_line, replay_page, review_chain
 from .scan_layout import page_structure, survey_panel_crops
 
 EXTRACTOR_VERSION = "40"
-EXPORTER_VERSION = "58"
+EXPORTER_VERSION = "61"
 STYLE_VALUES = {
     "text-align": r"left|right|center|justify|start|end",
     "font-weight": r"normal|bold|[1-9]00",
@@ -798,11 +798,12 @@ def undo_change(workspace, parent, page_number, change, *, layout=LAYOUT):
         return book
 
 
-def export(workspace, revision, epubcheck, *, kindle=False, layout=LAYOUT):
+def export(workspace, revision, epubcheck, *, kindle=False, layout=LAYOUT, author=""):
     workspace, epubcheck = Path(workspace), Path(epubcheck).resolve()
     validator = digest_file(epubcheck)
     calibre_version = subprocess.check_output(["ebook-convert", "--version"]).splitlines()[0].decode() if kindle else ""
-    key = _key("export", EXPORTER_VERSION, layout.model_dump(), revision, validator, calibre_version, kindle)
+    author = author.strip()
+    key = _key("export", EXPORTER_VERSION, layout.model_dump(), revision, validator, calibre_version, kindle, author)
     with _lock(workspace):
         book, assets = read_revision(workspace, revision)
         root = workspace / "exports"
@@ -823,19 +824,28 @@ def export(workspace, revision, epubcheck, *, kindle=False, layout=LAYOUT):
         with TemporaryDirectory(dir=workspace) as tmp:
             staging = Path(tmp) / "export"
             staging.mkdir()
-            omitted_margin_numbers = write_epub(book, assets, staging / "book.epub", layout=layout)
+            omitted_margin_numbers = write_epub(book, assets, staging / "book.epub", layout=layout, author=author)
             try:
                 _run(["java", "-jar", str(epubcheck), "--failonwarnings", str(staging / "book.epub")],
                      staging / "epubcheck.txt", 180)
                 if kindle:
-                    _run(["ebook-convert", str(staging / "book.epub"), str(staging / "book.azw3")],
+                    kindle_epub = Path(tmp) / "kindle.epub"
+                    write_epub(book, assets, kindle_epub, layout=layout, author=author, kindle=True)
+                    _run(["java", "-jar", str(epubcheck), "--failonwarnings", str(kindle_epub)],
+                         staging / "kindle-epubcheck.txt", 180)
+                    _run(["ebook-convert", str(kindle_epub), str(staging / "book.azw3")],
                          staging / "calibre.txt", 300)
             except (OSError, subprocess.SubprocessError):
-                for name in expected.intersection(("epubcheck.txt", "calibre.txt")):
+                for name in ("epubcheck.txt", "kindle-epubcheck.txt", "calibre.txt"):
                     if (staging / name).exists():
                         (staging / name).replace(diagnostics / f"{key}-{name}")
                 raise
-            _json(staging / "manifest.json", {"revision": revision, "validator_sha256": validator,
+            if kindle:
+                log = staging / "epubcheck.txt"
+                with log.open("a") as report:
+                    report.write("\nKindle conversion source:\n" + (staging / "kindle-epubcheck.txt").read_text())
+                (staging / "kindle-epubcheck.txt").unlink()
+            _json(staging / "manifest.json", {"revision": revision, "author": author, "validator_sha256": validator,
                  "omitted_margin_numbers": omitted_margin_numbers,
                  "calibre": calibre_version, "files": {name: digest_file(staging / name) for name in sorted(expected)}})
             _replace_directory(staging, target)

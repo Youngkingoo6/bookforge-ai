@@ -7,7 +7,13 @@
     <title>BookForge AI</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><p><a href="/api/k">Kindle 兼容书架</a></p></div>
+    <script>
+      if (/Kindle|Silk\//i.test(navigator.userAgent) &&
+          (!location.search || /[?&]shelf=1(?:&|$)/.test(location.search))) {
+        location.replace('/api/k');
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

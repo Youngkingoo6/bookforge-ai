@@ -35,7 +35,7 @@ docker compose --env-file bookforge-data/compose.env ps
 curl -fsS http://127.0.0.1:18088/api/health
 ```
 
-工作台默认只在本机的 `http://127.0.0.1:18088/` 提供访问。标准模式由独立 Nginx 网关提供前端与 API。PostgreSQL、Redis、API 和 Celery 使用 Compose 内网。首次部署时将生成数据库密码并保存在 `bookforge-data/compose.env`。初次部署前可用 `BOOKFORGE_PORT` 设定端口，或修改已生成配置中的端口字段。不要重生成已关联数据库卷的密码。
+工作台默认只在本机的 `http://127.0.0.1:18088/` 提供访问。 需要局域网访问时，在 `bookforge-data/compose.env` 设置 `BOOKFORGE_LAN_IP` 为电脑的局域网 IPv4 地址，再运行部署脚本。它会加入 `compose.lan.yaml`，同一个端口同时绑定本机和该局域网地址。当前书架地址为 `http://192.168.0.102:18088/?shelf=1`。标准模式由独立 Nginx 网关提供前端与 API。PostgreSQL、Redis、API 和 Celery 使用 Compose 内网。首次部署时将生成数据库密码并保存在 `bookforge-data/compose.env`。初次部署前可用 `BOOKFORGE_PORT` 设定端口，或修改已生成配置中的端口字段。不要重生成已关联数据库卷的密码。
 
 工作台的 `/data/jobs` 挂载到仓库下的 `bookforge-data/jobs/`。可直接打开 `<项目 ID>/advanced-ocr.json` 查看 Advanced 合并结果，或查看 `advanced-ocr-batches/` 下的批次 JSON。已有项目首次切换时，部署脚本在作业空闲后暂停工作台，复制并核对文件内容和硬链接，再启用挂载。原命名卷保留切换前的项目快照。后续写入保存在宿主机目录。
 
@@ -48,6 +48,8 @@ scripts/deploy_local.sh --hot-reload
 启用后继续访问原工作台地址。保存 `frontend/src/` 下的文件时，浏览器自动更新。保存 `workbench/` 或 `bookforge/` 下的 Python 文件时，API 重载，工作进程完成手上的任务后加载新代码。预览会随浏览器刷新，已经导出的 EPUB 在重新导出后应用代码变更。依赖或容器配置变动时重新运行部署脚本。热重载设置在本机持续生效，运行 `scripts/deploy_local.sh --no-hot-reload` 可恢复静态服务。
 
 点击工作台顶栏的「设置」会在新标签页打开设置菜单，可在「系统配置」和「排版设置」之间切换，也可直接访问 `/?settings=system` 或 `/?settings=layout`。在「排版设置」可以调整同行和同列的交叠阈值、分栏衔接、对齐优先级、共享左边界、首行缩进、正文和表格样式及页面间距。同行和同列阈值填负数可允许小间隙。首行缩进可以沿用原图、关闭自动缩进或设置固定值，已有的手动样式优先。保存后，打开或刷新项目预览即可应用新排版。要恢复默认值，先点击「恢复默认值」再保存。已发布的项目可点「重新导出」，同一修订会根据保存的设置生成 EPUB 和 AZW3。
+
+「页面间距」可分别设置上下内边距（默认 5%）和左右内边距（默认 2%）。旧设置中单独保存的页面内边距沿用为上下值。项目导出区的「书籍作者」按原书署名填写，点导出时保存到该项目，并写入 EPUB 和 AZW3 的作者元数据。已识别的原书封面作为书库封面嵌入。
 
 「下次转换 · 目录识别」提供目录表格纠正开关、目录栏边界容差和表格线长度阈值，默认启用、2.5% 和 65%。这组设置在生成 BookIR 时应用。保存后对已有项目执行「重新识别」可用新规则生成修订，符合条件的已有 OCR 批次会复用。
 
@@ -129,7 +131,29 @@ docker run --rm --network none --gpus "device=$gpu" \
 
 在已创建 MinerU Python 环境和缓存模型的本机，运行 `scripts/run_mineru_v100.sh 0` 复测物理 GPU 0。脚本使用已锁摘要的 CUDA 容器，限定 CUDA 和 Vulkan 可见设备，校验容器内两套接口均只见一张卡，离线解析 26 页。命令输出结果目录，目录内包含日志、原始解析包、两卡每 250 ms 的显存及利用率采样和挂载库哈希。默认 CPU 亲和范围是 20–23，可设 `BOOKFORGE_CPUSET` 调整。使用 `.venv/bin/python scripts/check_models.py --mineru <结果目录>/mineru-result.zip` 比较受控真值。
 
+## 从工作台首页下载 Kindle 版
+
+首页的项目列表中，仅已发布 AZW3 的项目显示「下载 Kindle 版」。下载过程中显示接收进度，收到完整文件后交由浏览器保存。文件名使用项目书名。
+
+## 书架与分页阅读
+
+工作台顶栏的「书架」打开已发布书籍列表。阅读使用发布版 EPUB 的正文、插图和目录。浏览器按阅读区宽高和字号计算每个原页包含的屏数，点击「上一页」或「下一页」时逐屏移动，跨到上一张原页时从最后一屏继续。也可以使用键盘左右方向键。阅读位置保存在当前浏览器。书架卡片和阅读页可直接下载 Kindle 版。仅发布 EPUB 的书可下载 EPUB。
+
+Kindle 浏览器可以直接访问同一工作台的 `http://192.168.0.102:18088/api/k`。兼容书架的「阅读」直接打开第一页，「目录」单独打开章目列表。正文按原书页提供普通 HTML 翻页链接。书架可直接下载已发布的 AZW3。在工作台首页识别到 Kindle 浏览器时会跳转到兼容书架。
+
+## Kindle 局域网阅读
+
+用同一批正式导出的 BookForge AZW3 和 EPUB 启动只读阅读页。以下以本机局域网 IPv4 地址和当前教材为例。阅读设备与电脑接入同一局域网。
+
+```bash
+python3 scripts/serve_reader.py /path/to/book.azw3 --epub /path/to/book.epub --bind 192.168.0.102 --lan 192.168.0.0/24
+```
+
+在 Kindle 首页菜单打开浏览器，访问 `http://192.168.0.102:18089/`。目录保留原书的层级和跳转目标。默认用正式 EPUB 的正文和 CSS，与相同导出设置下的工作台预览共用排版。可点「Kindle 兼容排版」切到同一原 PDF 页的 AZW3 版。每个原 PDF 阅读页的顶部与底部都有「上一页」「目录」「下一页」。页面由服务端生成，使用普通 HTML 链接。省略 `--bind` 和 `--lan` 时在本机预览。需要切换书籍或导出修订时，以同一批导出的新 AZW3 和 EPUB 重启阅读页。 两种目录的首屏都有「下载 Kindle 版（AZW3）」。它提供同一份已发布 AZW3，下载完成后从 Kindle 图书馆打开。
+
 ## Kindle 人工验收
+
+项目页点击「传到 Kindle」。通过 USB 连接设备后，在支持目录写入的浏览器点击「选择 Kindle 磁盘并写入」，选择含有 `documents` 和 `system` 的根目录。完成提示出现后安全弹出。浏览器无法选取设备时，点击「下载 USB 导入包」，将包内 AZW3 和 JPG 分别复制到设备的 `documents` 和 `system/thumbnails`。工作台根据项目标识稳定命名书籍文件，再次传输同一项目会更新这份书籍。缩略图使用导出 AZW3 的书籍标识和文档类型命名。若设备稍后清掉了缩略图，再次执行传输可重新写入。
 
 部署版验收先运行 `python3 scripts/check_release.py`。命令从工作台实际提交基准、运行 MinerU、校验 EPUB3、转换 AZW3，并把两个文件、检查日志和 SHA-256 清单写入 `output/workbench-release/`。需已准备基准 PDF、工作台本地模型和宿主机的 Calibre。
 

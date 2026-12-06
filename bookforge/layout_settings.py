@@ -140,7 +140,10 @@ class LayoutSettings(BaseModel):
         .3, "单元格内边距", "结构化表格中单元格四边的内边距。", "正文与表格", "em", maximum=4)
 
     page_padding: float = _rule(
-        .10, "页面内边距", "预览和 EPUB 四边使用相同的内边距，占内容容器宽度。",
+        .05, "页面上下内边距", "页面顶部、底部各自留出的空间，占内容容器宽度。",
+        "页面间距", "%", maximum=.49)
+    page_padding_horizontal: float = _rule(
+        .02, "页面左右内边距", "页面左侧、右侧各自留出的空间，占内容容器宽度。",
         "页面间距", "%", maximum=.49)
     column_gap: float = _rule(
         1.0, "列间距", "同一行不同列之间的样式间距。",

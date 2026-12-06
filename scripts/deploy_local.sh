@@ -18,6 +18,10 @@ fi
 python3 scripts/configure_gpu_workers.py "$gpu_settings" "${worker_mode[@]}"
 compose=(docker compose --env-file "$settings" -f compose.yaml -f "$gpu_settings")
 compose+=("${hot_settings[@]}")
+lan_ip="${BOOKFORGE_LAN_IP:-$(sed -n 's/^BOOKFORGE_LAN_IP=//p' "$settings")}"
+if [[ -n "$lan_ip" ]]; then
+    compose+=(-f compose.lan.yaml)
+fi
 "${compose[@]}" config --quiet
 "${compose[@]}" build api gateway
 if [[ ! -d "$state/jobs" ]]; then
@@ -46,7 +50,7 @@ if [[ -f "$advanced_seed/.mineru_complete" ]] &&
             mv -T "$staging" "/models/models/$1"
         ' bash "$advanced_model"
 fi
-port="$("${compose[@]}" port gateway 8080 | cut -d: -f2)"
+port="$("${compose[@]}" port gateway 8080 | awk -F: 'NR == 1 {print $NF}')"
 curl -fsS "http://127.0.0.1:${port}/api/health"
 if ((${#hot_settings[@]})); then
     touch "$state/hot-reload"
@@ -54,3 +58,6 @@ elif [[ "${1:-}" == --no-hot-reload ]]; then
     rm -f "$state/hot-reload"
 fi
 printf '\nBookForge local workbench: http://127.0.0.1:%s/\n' "$port"
+if [[ -n "$lan_ip" ]]; then
+    printf 'BookForge LAN workbench: http://%s:%s/\n' "$lan_ip" "$port"
+fi

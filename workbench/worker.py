@@ -44,7 +44,7 @@ def clean_inherited_connections(**kwargs):
 
 def schedule(job, action, payload):
     payload = {**{key: value for key, value in (job.payload or {}).items()
-                  if key in ("scan_mode", "page_ranges", "scan_workers")}, **payload}
+                  if key in ("scan_mode", "page_ranges", "scan_workers", "author")}, **payload}
     if action == "prepare" and payload.get("scan_mode") == "advanced" and "scan_workers" not in payload:
         # Older projects may already have checkpoints under the original fixed-size plan.
         legacy = job.payload and scan_checkpoints(job.directory, mode="advanced", ocr=job.parser == "ocr").is_dir()
@@ -326,7 +326,8 @@ def _perform(job):
         return {"revision": book.revision, "export_key": None, "status": "review"}
     if job.action != "export":
         raise ValueError("此作业操作已不可用")
-    result = export(directory, job.payload["revision"], EPUBCHECK, kindle=job.payload["kindle"], layout=layout)
+    result = export(directory, job.payload["revision"], EPUBCHECK, kindle=job.payload["kindle"],
+                    layout=layout, author=job.payload.get("author", ""))
     return {"export_key": result.name, "status": "ready"}
 
 

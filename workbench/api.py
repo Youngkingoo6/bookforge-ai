@@ -1,26 +1,33 @@
 """Loopback workbench API for uploading, reviewing and publishing a PDF."""
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager, suppress
+from html import escape
 import json
 import logging
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
+from tempfile import NamedTemporaryFile
 from threading import Lock
 from time import time
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile, ZipFile
 
 from fastapi import FastAPI, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 import pymupdf as pdf
 from sqlalchemy import func, select, text
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.background import BackgroundTask
 
 from bookforge.convert import read_revision
 from bookforge.epub import epub_style, page_xhtml
@@ -30,6 +37,7 @@ from bookforge.layout_settings import LAYOUT, LayoutSettings
 from bookforge.notes import margin_number_ids, note_groups, page_without_numeric_margin_notes
 from bookforge.review import describe_change, latest_manual_changes, review_chain
 
+from .bookshelf import KINDLE_CSS, index_epub
 from .progress import mineru_progress
 from .request_limits import RequestBodyLimit
 from .storage import (DATA, EPUBCHECK, Job, Session, file_lock, initialize, read_layout_settings,
@@ -214,6 +222,7 @@ def _view(job):
         "source_sha256", "created_at", "updated_at", "revision", "pages", "error",
     )}
     result["downloads"] = []
+    result["author"] = (job.payload or {}).get("author", "")
     result["page_ranges"] = job.page_ranges
     result["scan_mode"] = scan_mode(job) if not job.has_sidecar and job.parser in ("ocr", "mineru") else None
     if job.status in ("queued", "running"):
@@ -513,6 +522,7 @@ def asset(identifier: UUID, name: str):
 class ExportRequest(BaseModel):
     revision: str = Field(pattern=rf"^{REVISION}$")
     kindle: bool = True
+    author: str = Field(default="", max_length=300)
 
 
 class TextCorrection(BaseModel):
@@ -593,7 +603,12 @@ def undo(identifier: UUID, body: UndoRequest):
 
 @app.post("/api/jobs/{identifier}/export", status_code=202)
 def publish(identifier: UUID, body: ExportRequest):
-    return _queue_review_action(identifier, "export", body.model_dump())
+    payload = body.model_dump()
+    if "author" in body.model_fields_set:
+        payload["author"] = body.author.strip()
+    else:
+        del payload["author"]
+    return _queue_review_action(identifier, "export", payload)
 
 
 @app.post("/api/jobs/{identifier}/retry", status_code=202)
@@ -624,17 +639,7 @@ def recognize_scanned_project(identifier: UUID, body: ScanRequest | None = None)
     return _view(job)
 
 
-@app.get("/api/jobs/{identifier}/download/{name}")
-def download(identifier: UUID, name: str):
-    with Session() as session:
-        job = _job(session, identifier)
-    if name in ("bookir.json", "quality.json", "source.pdf"):
-        book, _ = _current_book(job)
-        if name == "source.pdf":
-            path = job.directory / name
-        else:
-            path = job.directory / "revisions" / book.revision / name
-        return FileResponse(path, filename=name)
+def _published_file(job, name):
     if name not in ("book.epub", "book.azw3", "epubcheck.txt", "calibre.txt") or not _published(job):
         raise HTTPException(404, "文件未发布")
     directory = job.directory / "exports" / job.export_key
@@ -644,7 +649,203 @@ def download(identifier: UUID, name: str):
             raise ValueError("Published file does not pass integrity verification")
     except (OSError, ValueError, KeyError) as error:
         raise HTTPException(404, "文件未发布或完整性校验失败") from error
-    return FileResponse(directory / name, filename=name)
+    return directory / name
+
+
+@app.get("/api/jobs/{identifier}/kindle-usb")
+def kindle_usb(identifier: UUID, archive: bool = False):
+    with Session() as session:
+        job = _job(session, identifier)
+    book = _published_file(job, "book.azw3")
+    try:
+        result = subprocess.run(["calibre-debug", "-e", str(Path(__file__).with_name("kindle_thumbnail.py")),
+                                 "--", str(book)], capture_output=True, check=True, timeout=60)
+        thumbnail = json.loads(result.stdout)
+        if thumbnail and not re.fullmatch(r"thumbnail_[a-zA-Z0-9_-]+_portrait\.jpg", thumbnail["name"]):
+            raise ValueError("Invalid device thumbnail name")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+        raise HTTPException(500, "无法读取 Kindle 封面信息，请重新导出后重试。") from error
+
+    filename = f"BookForge-{identifier}.azw3"
+    if not archive:
+        return {"filename": filename, "edition": job.export_key, "thumbnail": thumbnail}
+    with NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+        path = Path(tmp.name)
+    try:
+        with ZipFile(path, "w") as bundle:
+            bundle.write(book, f"documents/{filename}")
+            if thumbnail:
+                bundle.writestr("system/thumbnails/" + thumbnail["name"], base64.b64decode(thumbnail["jpeg"]))
+        return FileResponse(path, filename=f"{job.title[:60].replace('/', '-')}-Kindle.zip",
+                            media_type="application/zip", background=BackgroundTask(path.unlink, missing_ok=True))
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+@app.get("/api/jobs/{identifier}/download/{name}")
+def download(identifier: UUID, name: str, edition: str | None = None):
+    with Session() as session:
+        job = _job(session, identifier)
+    if name in ("bookir.json", "quality.json", "source.pdf"):
+        book, _ = _current_book(job)
+        if name == "source.pdf":
+            path = job.directory / name
+        else:
+            path = job.directory / "revisions" / book.revision / name
+        return FileResponse(path, filename=name)
+    if edition is not None and edition != job.export_key:
+        raise HTTPException(409, "导出版本已更新，请重新传到 Kindle。")
+    return FileResponse(_published_file(job, name), filename=name)
+
+
+def _reader_edition(identifier, expected=None):
+    with Session() as session:
+        job = _job(session, identifier)
+    if not _published(job):
+        raise HTTPException(404, "请先发布 EPUB 再阅读")
+    if expected and expected != job.export_key:
+        raise HTTPException(409, "书籍已更新，请重新打开")
+    edition = job.directory / "exports" / job.export_key
+    try:
+        manifest = json.loads((edition / "manifest.json").read_bytes())
+        if manifest["revision"] != job.revision:
+            raise ValueError("Publication does not match revision")
+        path = edition / "book.epub"
+        return job, path, index_epub(path, manifest["files"]["book.epub"])
+    except (OSError, ValueError, KeyError, ParseError, BadZipFile) as error:
+        raise HTTPException(404, "已发布的 EPUB 无法读取") from error
+
+
+@app.get("/api/jobs/{identifier}/reader")
+def reader_info(identifier: UUID):
+    job, _, index = _reader_edition(identifier)
+    return {"edition": job.export_key, "pages": list(index["pages"]),
+            "cover": index["cover"], "outline": index["outline"], "css": index["css"]}
+
+
+@app.get("/api/jobs/{identifier}/reader/pages/{number}")
+def reader_page(identifier: UUID, number: int, edition: str):
+    _, path, index = _reader_edition(identifier, edition)
+    name = index["pages"].get(number)
+    if name is None:
+        raise HTTPException(404, "该页未收录")
+    return {"xhtml": _reader_xhtml(path, name)}
+
+
+def _reader_xhtml(path, name):
+    try:
+        with ZipFile(path) as archive:
+            return archive.read("EPUB/" + name).decode("utf-8")
+    except (OSError, ValueError, KeyError, BadZipFile) as error:
+        raise HTTPException(404, "阅读页无法读取") from error
+
+
+def _reader_image(path, index, name):
+    media = index["assets"].get(name)
+    if media is None:
+        raise HTTPException(404, "图片不存在")
+    try:
+        with ZipFile(path) as archive:
+            content = archive.read("EPUB/assets/" + name)
+    except (OSError, ValueError, KeyError, BadZipFile) as error:
+        raise HTTPException(404, "图片无法读取") from error
+    return Response(content, media_type=media, headers={"Cache-Control": "private, max-age=300",
+                    "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+
+@app.get("/api/jobs/{identifier}/reader/assets/{name}")
+def reader_asset(identifier: UUID, name: str, edition: str):
+    if not ACCEPTED_ASSET.fullmatch(name):
+        raise HTTPException(404, "图片不存在")
+    _, path, index = _reader_edition(identifier, edition)
+    return _reader_image(path, index, name)
+
+
+@app.get("/api/jobs/{identifier}/reader/cover")
+def reader_cover(identifier: UUID):
+    _, path, index = _reader_edition(identifier)
+    return _reader_image(path, index, index["cover"])
+
+
+def _kindle_html(title, content, css=""):
+    body = (f'<!doctype html><html lang="zh-Hans"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{escape(title)}</title><style>{css}\n{KINDLE_CSS}</style></head><body>{content}</body></html>')
+    return HTMLResponse(body, headers={"Cache-Control": "no-store",
+                        "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'"})
+
+
+@app.get("/api/k", response_class=HTMLResponse)
+def kindle_shelf():
+    with Session() as session:
+        books = [_view(job) for job in session.scalars(
+            select(Job).where(Job.status == "ready", Job.export_key.is_not(None))
+            .order_by(Job.created_at.desc(), Job.id.desc()))]
+    items = []
+    for book in books:
+        if "book.epub" not in book["downloads"]:
+            continue
+        base = f'/api/k/{book["id"]}'
+        download_link = (f'<a href="{base}/book.azw3">下载 Kindle 版</a>'
+                         if "book.azw3" in book["downloads"] else "")
+        items.append(f'<div class="kindle-book"><h2>{escape(book["title"])}</h2>'
+                     f'<div class="kindle-actions"><a href="{base}/start">阅读</a><a href="{base}">目录</a>{download_link}</div></div>')
+    return _kindle_html("BookForge 书架", "<h1>BookForge 书架</h1>" + ("".join(items) or "<p>暂无已发布的书籍。</p>"))
+
+
+@app.get("/api/k/{identifier}/start", response_class=RedirectResponse)
+def kindle_start(identifier: UUID):
+    _, _, index = _reader_edition(identifier)
+    first = next(iter(index["pages"]), None)
+    if first is None:
+        raise HTTPException(404, "此书没有阅读页")
+    return RedirectResponse(f"/api/k/{identifier}/p/{first}", status_code=302)
+
+
+@app.get("/api/k/{identifier}", response_class=HTMLResponse)
+def kindle_contents(identifier: UUID):
+    job, _, index = _reader_edition(identifier)
+    base = f"/api/k/{identifier}"
+    first = next(iter(index["pages"]), None)
+    if first is None:
+        raise HTTPException(404, "此书没有阅读页")
+    entries = []
+    for item in index["outline"]:
+        anchor = "#" + quote(item["target"]) if item["target"] else ""
+        entries.append(f'<li style="margin-left:{min(item["level"] - 1, 5)}em">'
+                       f'<a href="{base}/p/{item["page"]}{anchor}">{escape(item["title"])}</a></li>')
+    return _kindle_html(job.title, f'<nav><a href="/api/k">书架</a><a href="{base}/p/{first}">从头阅读</a></nav>'
+                        f'<h1>{escape(job.title)}</h1><ul class="kindle-outline">{"".join(entries)}</ul>')
+
+
+@app.get("/api/k/{identifier}/p/{number}", response_class=HTMLResponse)
+def kindle_page(identifier: UUID, number: int):
+    job, path, index = _reader_edition(identifier)
+    pages = list(index["pages"])
+    name = index["pages"].get(number)
+    if name is None:
+        raise HTTPException(404, "该页未收录")
+    xhtml = _reader_xhtml(path, name)
+    content = re.search(r"<body\b[^>]*>(.*?)</body>", xhtml, re.DOTALL).group(1)
+    assets = f"/api/jobs/{identifier}/reader/assets/"
+    content = re.sub(r'src="assets/([^"]+)"',
+                     lambda match: f'src="{assets}{quote(match[1])}?edition={job.export_key}"', content)
+    at = pages.index(number)
+    base = f"/api/k/{identifier}"
+    previous = f'<a href="{base}/p/{pages[at - 1]}">上一页</a>' if at else '<span>上一页</span>'
+    following = (f'<a href="{base}/p/{pages[at + 1]}">下一页</a>'
+                 if at + 1 < len(pages) else '<span>下一页</span>')
+    navigation = f'<nav>{previous}<a href="{base}">目录</a>{following}</nav>'
+    return _kindle_html(job.title, navigation + f'<p>原书第 {number} 页</p><main>{content}</main>' + navigation, index["css"])
+
+
+@app.api_route("/api/k/{identifier}/book.azw3", methods=["GET", "HEAD"])
+def kindle_download(identifier: UUID):
+    with Session() as session:
+        job = _job(session, identifier)
+    return FileResponse(_published_file(job, "book.azw3"), filename=f"BookForge-{str(identifier)[:8]}.azw3",
+                        media_type="application/x-mobipocket-ebook")
 
 
 frontend = Path(os.getenv("BOOKFORGE_FRONTEND", "frontend/dist")).resolve()

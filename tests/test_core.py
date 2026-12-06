@@ -11,7 +11,7 @@ from zipfile import ZipFile
 import pymupdf as pdf
 
 from bookforge.convert import _apply_page_source, _refine_page, export, prepare, read_revision, refine_book, restore_reviewed_layout, revise, undo_change
-from bookforge.epub import epub_style, page_xhtml
+from bookforge.epub import _render_page, epub_style, page_xhtml, write_epub
 from bookforge.review import active_page_changes, describe_change, latest_manual_changes, review_chain
 from bookforge.extract import _scan_blocks, digest_file, scan_text
 from bookforge.ir import Asset, Block, Book, Page, Proposal, SourceRef
@@ -60,6 +60,51 @@ class CoreAcceptance(unittest.TestCase):
                 self.assertNotIn("EPUB/p1.xhtml", archive.namelist())
                 self.assertIn("EPUB/p2.xhtml", archive.namelist())
                 self.assertIn(b'p2.xhtml#page-2', archive.read("EPUB/nav.xhtml"))
+
+    def test_export_metadata_and_independent_padding(self):
+        # An existing single padding setting supplies the vertical value on upgrade.
+        layout = type(LAYOUT).model_validate({"page_padding": .12})
+        self.assertIn("padding: 12% 2%", epub_style(layout))
+        self.assertIn("padding: 5% 2%", epub_style(LAYOUT))
+        layout = layout.model_copy(update={"page_padding_horizontal": .03})
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root / "input.pdf")
+            work = root / "job"
+            book = prepare(root / "input.pdf", work, rights="Original test fixture")
+            first = export(work, book.revision, JAR, layout=layout)
+            named = export(work, book.revision, JAR, layout=layout, author="A & B")
+            self.assertNotEqual(first, named)
+            with ZipFile(named / "book.epub") as archive:
+                self.assertIn(b"padding: 12% 3%", archive.read("EPUB/book.css"))
+                opf = ET.fromstring(archive.read("EPUB/package.opf"))
+                self.assertEqual(opf.findtext(".//{*}creator"), "A & B")
+            self.assertEqual(named, export(work, book.revision, JAR, layout=layout, author=" A & B "))
+
+    def test_only_confirmed_cover_is_registered(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, work = root / "source.pdf", root / "job"
+            fixture(source)
+            with pdf.open(source) as document:
+                document[0].set_rotation(90)
+                document.save(root / "rotated.pdf")
+            book = prepare(root / "rotated.pdf", work, rights="Original test fixture")
+            book, assets = read_revision(work, book.revision)
+            block = book.pages[0].blocks[0]
+            for reason in ("page_has_rotation_annotations_or_widgets", "illustrated_cover_preserved"):
+                block.reason = reason
+                write_epub(book, assets, root / "out.epub")
+                with ZipFile(root / "out.epub") as archive:
+                    opf = ET.fromstring(archive.read("EPUB/package.opf"))
+                    cover = opf.find(".//*[@properties='cover-image']")
+                    meta = opf.find(".//{*}meta[@name='cover']")
+                    if reason == "illustrated_cover_preserved":
+                        self.assertEqual(cover.get("href"), "assets/" + block.asset.filename)
+                        self.assertEqual(meta.get("content"), cover.get("id"))
+                    else:
+                        self.assertIsNone(cover)
+                        self.assertIsNone(meta)
 
     def test_sparse_original_page_numbers_survive_review_undo_and_legacy_compaction(self):
         with TemporaryDirectory() as tmp:
@@ -1023,6 +1068,12 @@ class CoreAcceptance(unittest.TestCase):
         self.assertIsNone(flow.find(".//*[@data-footer-placement]"))
         self.assertIsNone(flow.find(".//*[@data-footer-start]"))
         self.assertEqual(page_structure(page).rows[-1], [["p1-5"], ["p1-6"]])
+        kindle = ET.fromstring(_render_page(book, page, LAYOUT, kindle=True))
+        self.assertIsNone(kindle.find(".//*[@data-footer-placement]"))
+        footer = kindle.find(".//{*}p[@class='kindle-footer']")
+        self.assertEqual(footer.get("style"), "text-align:right")
+        self.assertEqual([(child.get("id"), child.text) for child in footer],
+                         [("p1-6", "Printed footer"), ("p1-5", "002")])
 
     def test_indent_modes_and_body_style_use_same_existing_book(self):
         texts = ["Source paragraph", "Plain paragraph", "Heading", "Publisher caption", "Hand styled", "• List item"]
@@ -1185,7 +1236,19 @@ class CoreAcceptance(unittest.TestCase):
 
         self.assertEqual(page_structure(page).rows,
                          [[["p1-1"], ["p1-2"]], [["p1-3"], ["p1-4"]], [["p1-5"]], [["p1-6"]]])
-        self.assertIn("另起的标题", page_xhtml(book, page))
+        dom = ET.fromstring(page_xhtml(book, page))
+        for icon, title in (student, teacher):
+            heading = next(h for h in dom.iterfind(".//{*}h1") if h.find(f"./*[@id='{icon.id}']/{{*}}img") is not None)
+            self.assertEqual(heading.find(f"./*[@id='{title.id}']").text, title.text)
+        self.assertEqual(dom.find(".//{*}h1[@id='p1-6']").text, "另起的标题")
+        student[0].layout = "section-icon"
+        student[1].kind = "text"
+        page.blocks.insert(2, Block(id="p1-7", kind="text", text="课程资源",
+                                   sources=[SourceRef(page=1, bbox=(145, 129, 192, 142))]))
+        page.structure = None
+        kindle = ET.fromstring(_render_page(book, page, LAYOUT, kindle=True))
+        heading = next(p for p in kindle.iterfind(".//{*}p") if p.find("./*[@id='p1-1']/{*}img") is not None)
+        self.assertEqual([node.get("id") for node in heading], ["p1-1", "p1-2", "p1-7"])
 
     def test_paired_header_uses_overlap_of_two_line_stacks(self):
         rows = [

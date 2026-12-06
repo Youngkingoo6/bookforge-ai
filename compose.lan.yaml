@@ -1,0 +1,7 @@
+services:
+  api:
+    environment:
+      BOOKFORGE_HOSTS: "localhost,127.0.0.1,testserver,${BOOKFORGE_LAN_IP:?set the workbench LAN address}"
+  gateway:
+    ports:
+      - "${BOOKFORGE_LAN_IP:?set the workbench LAN address}:${BOOKFORGE_PORT:-18088}:8080"
