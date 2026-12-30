@@ -20,6 +20,7 @@ from bookforge.convert import export, prepare, restore_reviewed_layout, revise, 
 from bookforge.extract import digest_file
 from bookforge.layout_settings import LayoutSettings
 
+from . import devices  # Register the read-only Celery inspection command.
 from .storage import (BROKER, DATA, ENGINE, EPUBCHECK, Job, Session, file_lock, read_layout_settings,
                       read_system_settings, worker_lock)
 from .system_settings import MAX_JOB_TIMEOUT_SECONDS, SYSTEM, SystemSettings
@@ -60,6 +61,7 @@ def schedule(job, action, payload):
     job.payload = payload
     job.error = None
     job.updated_at = time()
+    payload["queued_at"] = job.updated_at
 
 
 def automatic_scan(job):
@@ -128,6 +130,7 @@ def dispatch():
                     if not acquired:
                         continue
                     job.status = "queued"
+                    job.payload = {**job.payload, "queued_at": time()}
                     job.pending = True
             try:
                 settings = job_system_settings(job)

@@ -3,6 +3,7 @@
 import asyncio
 import base64
 from contextlib import asynccontextmanager, suppress
+from functools import lru_cache
 from html import escape
 import json
 import logging
@@ -37,13 +38,16 @@ from bookforge.layout_settings import LAYOUT, LayoutSettings
 from bookforge.notes import margin_number_ids, note_groups, page_without_numeric_margin_notes
 from bookforge.review import describe_change, latest_manual_changes, review_chain
 
+from . import epub_conversion
 from .bookshelf import KINDLE_CSS, index_epub
-from .progress import mineru_progress
+from .devices import device_snapshot
+from .progress import mineru_progress, scan_timing
+from .recognition import needs_review, raw_recognition, recognition_issues
 from .request_limits import RequestBodyLimit
 from .storage import (DATA, EPUBCHECK, Job, Session, file_lock, initialize, read_layout_settings,
                       read_system_settings, save_layout_settings, save_system_settings, worker_lock)
 from .system_settings import MIB, SYSTEM, SystemSettings
-from .worker import (ADVANCED_MODEL, automatic_scan, job_system_settings,
+from .worker import (ADVANCED_MODEL, QUEUE, automatic_scan, job_system_settings,
                      dispatch, scan_checkpoints, scan_mode, scan_ranges, schedule)
 
 PDF_LOCK = Lock()
@@ -96,12 +100,13 @@ async def reconcile():
 async def lifespan(app):
     initialize()
     scheduler = asyncio.create_task(reconcile())
+    converter = asyncio.create_task(epub_conversion.run_queue())
     try:
         yield
     finally:
         scheduler.cancel()
-        with suppress(asyncio.CancelledError):
-            await scheduler
+        converter.cancel()
+        await asyncio.gather(scheduler, converter, return_exceptions=True)
 
 
 app = FastAPI(title="BookForge AI", lifespan=lifespan)
@@ -188,6 +193,9 @@ def _processing_progress(job):
     running = job.status == "running"
     if running:
         progress["elapsed_seconds"] = max(0, int(time() - job.updated_at))
+    else:
+        progress["queued_seconds"] = max(0, int(time() - job.payload.get("queued_at", job.updated_at)))
+        progress["pending_dispatch"] = job.pending
 
     scan = None
     if automatic_scan(job) and job.pages:
@@ -207,6 +215,8 @@ def _processing_progress(job):
                 if not batches:
                     batches = [_batch_progress(checkpoints, first, last, job.updated_at)]
                 progress.update(stage=batches[0]["stage"], batch=batches[0], batches=batches)
+                scan["remaining_seconds"] = scan_timing(spans, checkpoints, job.updated_at,
+                                                        progress["elapsed_seconds"], batches)
             else:
                 progress["batch"] = {"first": first, "last": last}
         elif running:
@@ -282,6 +292,16 @@ def health():
     if not EPUBCHECK.is_file():
         raise HTTPException(503, "EPUBCheck 不可用")
     return {"status": "ok", "mineru_local": _basic_available(), "mineru_advanced_local": _advanced_available()}
+
+
+@app.get("/api/devices")
+def devices():
+    snapshot = device_snapshot(QUEUE)
+    with Session() as session:
+        counts = dict(session.execute(select(Job.status, func.count()).where(
+            Job.status.in_(("queued", "running"))).group_by(Job.status)).all())
+    return {**snapshot, "basic": _basic_available(), "advanced": _advanced_available(),
+            "queued": counts.get("queued", 0), "running": counts.get("running", 0)}
 
 
 @app.get("/api/layout-settings")
@@ -386,7 +406,16 @@ def create_job(request: Request, pdf_file: UploadFile, rights: str | None = Form
 @app.get("/api/jobs/{identifier}")
 def job_info(identifier: UUID):
     with Session() as session:
-        return _view(_job(session, identifier))
+        job = _job(session, identifier)
+        result = _view(job)
+        if job.status == "queued":
+            others = session.execute(select(Job.status, Job.updated_at, Job.pending).where(
+                Job.id != job.id, Job.status.in_(("queued", "running")))).all()
+            result["task_progress"].update(
+                running_jobs=sum(row.status == "running" for row in others),
+                earlier_jobs=sum(row.status == "queued" and not row.pending
+                                 and (job.pending or row.updated_at < job.updated_at) for row in others))
+        return result
 
 
 def _mark_projects_for_deletion(ids):
@@ -415,10 +444,36 @@ def delete_project(identifier: UUID):
     return {"id": str(identifier)}
 
 
-def _current_book(job):
-    if not job.revision:
+_PREVIEW_LOCK = Lock()
+
+
+@lru_cache(maxsize=2)
+def _preview_revision(directory, revision, files):
+    # Shared only by read-only views. A miss revalidates the PDF, BookIR and
+    # every referenced asset using the same checks as a fresh revision read.
+    return read_revision(directory, revision)
+
+
+def _preview_files(directory, revision):
+    def version(path):
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns
+
+    base = directory / "revisions" / revision
+    with os.scandir(base / "assets") as entries:
+        assets = tuple(sorted((entry.name, version(entry)) for entry in entries))
+    return version(directory / "source.pdf"), version(base / "bookir.json"), assets
+
+
+def _current_book(job, *, preview=False):
+    if not job.revision or not re.fullmatch(REVISION, job.revision):
         raise HTTPException(409, "解析完成后可查看内容")
     try:
+        if preview:
+            files = _preview_files(job.directory, job.revision)
+            # Adjacent page images, metadata and XHTML can arrive together.
+            with _PREVIEW_LOCK:
+                return _preview_revision(job.directory, job.revision, files)
         return read_revision(job.directory, job.revision)
     except (OSError, ValueError) as error:
         raise HTTPException(409, "修订文件无法读取，请重新解析") from error
@@ -431,7 +486,7 @@ def _require_selected_page(job, number):
 
 def _current_page(job, number):
     _require_selected_page(job, number)
-    book, _ = _current_book(job)
+    book, _ = _current_book(job, preview=True)
     page = book.page_by_number(number)
     if page is None:
         raise HTTPException(404, "页面不存在")
@@ -442,12 +497,24 @@ def _current_page(job, number):
 def book_info(identifier: UUID):
     with Session() as session:
         job = _job(session, identifier)
-    book, _ = _current_book(job)
+    book, _ = _current_book(job, preview=True)
+    corrected = {change["page"] for change in latest_manual_changes(review_chain(job.directory, book.revision))}
+    layout = read_layout_settings()
+    pages = []
+    for original in book.pages:
+        if original.outside_page_range:
+            continue
+        p = page_without_numeric_margin_notes(original, layout)
+        pages.append({
+            "number": p.number, "width": p.width, "height": p.height, "excluded": p.excluded,
+            "fallback": any(b.kind == "page" for b in p.blocks),
+            "corrected": p.number in corrected, "omitted": bool(p.omissions),
+            "has_image": any(b.asset for b in p.blocks),
+            "needs_review": any(needs_review(b) for b in p.blocks),
+            "ocr_issues": any(recognition_issues(p)),
+        })
     return {"revision": book.revision, "parent_revision": book.parent_revision,
-            "outline": book.outline, "source_page_count": book.pdf_page_count,
-            "pages": [{"number": p.number, "width": p.width, "height": p.height, "excluded": p.excluded,
-                       "fallback": any(b.kind == "page" for b in p.blocks)}
-                      for p in book.pages if not p.outside_page_range]}
+            "outline": book.outline, "source_page_count": book.pdf_page_count, "pages": pages}
 
 
 @app.get("/api/jobs/{identifier}/pages/{number}")
@@ -457,8 +524,18 @@ def page_info(identifier: UUID, number: int):
     _, page = _current_page(job, number)
     page = page_without_numeric_margin_notes(page, read_layout_settings())
     return {**page.model_dump(mode="json"),
+            "ocr_issues": list(recognition_issues(page)),
+            "review_blocks": [b.id for b in page.blocks if needs_review(b)],
             "note_groups": [[block.id for block in group] for group in note_groups(page)],
             "margin_numbers": list(margin_number_ids(page))}
+
+
+@app.get("/api/jobs/{identifier}/pages/{number}/ocr")
+def original_ocr(identifier: UUID, number: int):
+    with Session() as session:
+        job = _job(session, identifier)
+    book, page = _current_page(job, number)
+    return raw_recognition(job, book, page)
 
 
 @app.get("/api/jobs/{identifier}/pages/{number}/history")
@@ -483,14 +560,33 @@ def book_history(identifier: UUID):
     return {"revision": job.revision, "changes": [describe_change(record) for record in latest_manual_changes(chain)]}
 
 
+@app.get("/api/jobs/{identifier}/pages/{number}/thumbnail")
+def page_thumbnail(identifier: UUID, number: int):
+    with Session() as session:
+        job = _job(session, identifier)
+    _current_page(job, number)
+    source = job.directory / "source.pdf"
+    with PDF_LOCK:
+        try:
+            with pdf.open(source) as document:
+                page = document[number - 1]
+                scale = min(192 / page.rect.width, 260 / page.rect.height)
+                pixels = page.get_pixmap(matrix=pdf.Matrix(scale, scale)).tobytes("jpeg", jpg_quality=80)
+        except (OSError, ValueError) as error:
+            raise HTTPException(409, "无法读取缩略图") from error
+    return Response(pixels, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
 @app.get("/api/jobs/{identifier}/pages/{number}/original")
-def page_picture(identifier: UUID, number: int):
+def page_picture(identifier: UUID, number: int, size: Literal["preview", "detail"] = "preview"):
     with Session() as session:
         job = _job(session, identifier)
     _current_page(job, number)
     with PDF_LOCK, pdf.open(job.directory / "source.pdf") as document:
         page = document[number - 1]
         scale = min(2, 1600 / page.rect.width, 2000 / page.rect.height)
+        if size == "detail":
+            scale = min(4, 2400 / page.rect.width, 3200 / page.rect.height)
         pixels = page.get_pixmap(matrix=pdf.Matrix(scale, scale)).tobytes("png")
     return Response(pixels, media_type="image/png", headers={"Cache-Control": "private, max-age=60"})
 
@@ -511,7 +607,7 @@ def asset(identifier: UUID, name: str):
         raise HTTPException(404, "资源不存在")
     with Session() as session:
         job = _job(session, identifier)
-    book, directory = _current_book(job)
+    book, directory = _current_book(job, preview=True)
     lookup = {b.asset.filename: b.asset.media_type for p in book.pages for b in p.blocks if b.asset}
     if name not in lookup:
         raise HTTPException(404, "资源不存在")
@@ -652,11 +748,90 @@ def _published_file(job, name):
     return directory / name
 
 
+@app.post("/api/epub-conversions", status_code=202)
+def create_epub_conversion(request: Request, epub_file: UploadFile):
+    directory = epub_conversion.ROOT / str(uuid4())
+    directory.mkdir(mode=0o700, parents=True)
+    try:
+        title = epub_conversion.book_title(epub_file.filename)
+        _save_upload(epub_file, directory / "input.epub",
+                     limit=request.state.system_settings.gateway_request_mib * MIB, label="EPUB")
+        return epub_conversion.submit(directory, title)
+    except epub_conversion.ConversionError as error:
+        raise HTTPException(422, str(error)) from error
+    finally:
+        if not (directory / "state.json").is_file():
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+def _conversion(identifier):
+    directory = epub_conversion.ROOT / str(identifier)
+    try:
+        return directory, epub_conversion.read(directory)
+    except FileNotFoundError:
+        raise HTTPException(404, "转换记录不存在或已过期，请重新选择 EPUB。")
+
+
+@app.get("/api/epub-conversions/{identifier}")
+def conversion_status(identifier: UUID):
+    _, record = _conversion(identifier)
+    return JSONResponse(record, headers={"Cache-Control": "no-store"})
+
+
+def _converted_book(identifier):
+    directory, record = _conversion(identifier)
+    try:
+        return record, epub_conversion.result(directory, record)
+    except epub_conversion.ConversionError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.get("/api/epub-conversions/{identifier}/epubcheck.txt")
+def conversion_report(identifier: UUID, original: bool = False):
+    directory, record = _conversion(identifier)
+    report = directory / ("epubcheck-original.txt" if original else "epubcheck.txt")
+    if not record.get("report") or not report.is_file():
+        raise HTTPException(404, "校验报告尚未生成。")
+    return FileResponse(report, filename=report.name, media_type="text/plain", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/epub-conversions/{identifier}/download/repaired.epub")
+def conversion_repaired(identifier: UUID):
+    directory, record = _conversion(identifier)
+    if not record.get("repaired_links"):
+        raise HTTPException(404, "此任务没有可下载的修复副本。")
+    try:
+        book = epub_conversion.result(directory, record, repaired=True)
+    except epub_conversion.ConversionError as error:
+        raise HTTPException(409, str(error)) from error
+    return FileResponse(book, filename=record["title"] + "（目录已修复）.epub",
+                        media_type="application/epub+zip", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/epub-conversions/{identifier}/download/book.azw3")
+def conversion_download(identifier: UUID, edition: str | None = None):
+    record, book = _converted_book(identifier)
+    if edition is not None and edition != record["sha256"]:
+        raise HTTPException(409, "文件已更新，请重新传到 Kindle。")
+    return FileResponse(book, filename=record["title"] + ".azw3",
+                        media_type="application/vnd.amazon.mobi8-ebook", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/epub-conversions/{identifier}/kindle-usb")
+def conversion_usb(identifier: UUID, archive: bool = False):
+    record, book = _converted_book(identifier)
+    return _kindle_usb(book, identifier, record["sha256"], record["title"], archive)
+
+
 @app.get("/api/jobs/{identifier}/kindle-usb")
 def kindle_usb(identifier: UUID, archive: bool = False):
     with Session() as session:
         job = _job(session, identifier)
     book = _published_file(job, "book.azw3")
+    return _kindle_usb(book, identifier, job.export_key, job.title, archive)
+
+
+def _kindle_usb(book, identifier, edition, title, archive):
     try:
         result = subprocess.run(["calibre-debug", "-e", str(Path(__file__).with_name("kindle_thumbnail.py")),
                                  "--", str(book)], capture_output=True, check=True, timeout=60)
@@ -668,7 +843,7 @@ def kindle_usb(identifier: UUID, archive: bool = False):
 
     filename = f"BookForge-{identifier}.azw3"
     if not archive:
-        return {"filename": filename, "edition": job.export_key, "thumbnail": thumbnail}
+        return {"filename": filename, "edition": edition, "thumbnail": thumbnail}
     with NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
         path = Path(tmp.name)
     try:
@@ -676,7 +851,7 @@ def kindle_usb(identifier: UUID, archive: bool = False):
             bundle.write(book, f"documents/{filename}")
             if thumbnail:
                 bundle.writestr("system/thumbnails/" + thumbnail["name"], base64.b64decode(thumbnail["jpeg"]))
-        return FileResponse(path, filename=f"{job.title[:60].replace('/', '-')}-Kindle.zip",
+        return FileResponse(path, filename=f"{title[:60].replace('/', '-')}-Kindle.zip",
                             media_type="application/zip", background=BackgroundTask(path.unlink, missing_ok=True))
     except BaseException:
         path.unlink(missing_ok=True)

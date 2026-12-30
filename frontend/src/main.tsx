@@ -1,35 +1,37 @@
-import { type FormEvent, type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type FormEvent, type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { ArrowLeft, BookOpen, CheckCircle2, ChevronLeft, ChevronRight,
-  Clock3, Download, FileText, FileUp, Library, ListTree, Plus, ScanLine, ShieldCheck, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
+  Clock3, Download, FileText, Library, Link2, ListTree, PanelLeft, Plus, ScanLine, ShieldCheck, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { KindleTransfer } from './KindleTransfer'
+import { EpubConverter, converterUrl } from './EpubConverter'
 import { Bookshelf } from './Bookshelf'
+import { ScanModeField, UploadForm } from './UploadForm'
 import { ProjectDownload } from './ProjectDownload'
+import { ReviewNavigation } from './ReviewNavigation'
+import { TaskProgress } from './TaskProgress'
+import { ReviewData } from './ReviewData'
+import { pageRegions, type Region, type EditorMode } from './regions'
+import { SourcePanel } from './SourcePanel'
+import { pageGap, useReviewPages, type PageViews, type Zoom } from './useReviewPages'
+import { revealRegion, type Page, type PageSummary, type Block, type Book } from './review'
 import './styles.css'
+import './review.css'
+import './upload.css'
 
-type Job = {
+export type Job = {
   id: string; title: string; author?: string; parser: string; status: string; action: string; pages: number | null;
   error: string | null; revision: string | null; downloads: string[];
   page_ranges?: [number, number][] | null;
-  scan_mode?: ScanMode | null; scan_progress?: { completed: number; total: number };
-  task_progress?: { stage: string; elapsed_seconds?: number; batch?: ScanBatch; batches?: ScanBatch[] };
+  scan_mode?: ScanMode | null; scan_progress?: { completed: number; total: number; remaining_seconds?: number | null };
+  task_progress?: { stage: string; elapsed_seconds?: number; batch?: ScanBatch; batches?: ScanBatch[]
+    queued_seconds?: number; earlier_jobs?: number; running_jobs?: number; pending_dispatch?: boolean };
 }
 type ScanBatch = { first: number; last: number; extracted?: number; gpu?: string; stage?: string }
-type ScanMode = 'basic' | 'advanced'
-type ScanModes = Record<ScanMode, boolean>
+export type ScanMode = 'basic' | 'advanced'
+export type ScanModes = Record<ScanMode, boolean>
 type ProjectPage = { jobs: Job[]; total: number; page: number;
   stats: { total: number; processing: number; review: number } }
-type Source = { page: number; bbox: [number, number, number, number] }
-type Proposal = { engine: string; kind: string; text: string; source: Source }
-type Block = { id: string; kind: string; text: string | null; cells: string[][] | null;
-  sources: Source[]; asset: { sha256: string; media_type: string } | null; reason: string | null; label: string | null }
-type Page = { number: number; width: number; height: number; blocks: Block[]; note_groups: string[][]; margin_numbers: string[];
-  proposals: Proposal[] }
-type PageSummary = { number: number; width: number; height: number; fallback: boolean; excluded: boolean }
-type Book = { revision: string; parent_revision: string | null; pages: PageSummary[];
-  outline: OutlineEntry[] }
-type OutlineEntry = { title: string; level: number; source: Source; target: string }
 type EpubSource = { revision: string; xhtml: string; css: string }
 type SettingsField = { title: string; description: string; group: string } & (
   { type: 'integer' | 'number'; unit: '%' | '行' | 'em' | '倍' | '页' | '秒' | 'MiB' | '字符'; minimum: number; maximum?: number } |
@@ -37,7 +39,6 @@ type SettingsField = { title: string; description: string; group: string } & (
 type SettingsValues = Record<string, number | string>
 type SettingsConfig = { values: SettingsValues; defaults: SettingsValues; fields: Record<string, SettingsField> }
 type SettingsSection = 'system' | 'layout'
-type EditorMode = 'preview' | 'source'
 type Change = { id: string; page: number; block: string | null; mode: string; title: string; content: string; previous: string; created_at: number }
 type ReviewHistory = { revision: string; changes: Change[] }
 type TextDraft = { block: string; text: string; original: string; revision: string }
@@ -48,17 +49,8 @@ const statuses: Record<string, string> = {
 const labels: Record<string, string> = {
   'book.epub': '下载 EPUB3', 'book.azw3': '下载 Kindle AZW3', 'epubcheck.txt': '校验报告',
 }
-const actionNames: Record<string, string> = {
-  prepare: '解析', review: '保存复核', undo: '撤回修订', export: '导出',
-}
 const parserNames: Record<string, string> = { ocr: '扫描版 OCR' }
 const scanModeNames: Record<ScanMode, string> = { advanced: 'Advanced（GPU）', basic: 'Basic（CPU）' }
-const processingStages: Record<string, string> = {
-  queued: '等待处理', starting: '加载模型', layout: '分析版面', extracting: '提取内容',
-  recognizing: '识别文字和图表', saving_batch: '整理识别结果', preparing_preview: '生成 EPUB 预览',
-  exporting: '导出和校验电子书', processing: '处理中',
-}
-const MIB = 1024 * 1024
 const SETTINGS_LABELS: Record<SettingsSection, string> = { system: '系统配置', layout: '排版设置' }
 
 function settingsSection(value: string | null): SettingsSection | null {
@@ -70,10 +62,6 @@ function settingsUrl(section: SettingsSection | null) {
   if (section) url.searchParams.set('settings', section)
   else url.searchParams.delete('settings')
   return url
-}
-
-function uploadSize(mib: number) {
-  return mib % 1024 === 0 ? `${mib / 1024} GiB` : `${mib} MiB`
 }
 
 function pageRangeLabel(ranges: NonNullable<Job['page_ranges']>) {
@@ -95,11 +83,6 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
 function post<T>(path: string, data?: object) {
   return api<T>(path, { method: 'POST', body: data ? JSON.stringify(data) : undefined,
     headers: data ? { 'Content-Type': 'application/json' } : undefined })
-}
-
-function regionStyle([x0, y0, x1, y1]: Source['bbox'], { width, height }: PageSummary) {
-  return { left: `${x0 / width * 100}%`, top: `${y0 / height * 100}%`,
-    width: `${(x1 - x0) / width * 100}%`, height: `${(y1 - y0) / height * 100}%` }
 }
 
 function selectedLine(element: HTMLElement, original: string) {
@@ -139,35 +122,6 @@ function IconButton({ label, children, onClick, disabled }: {
 
 function Status({ value }: { value: string }) {
   return <span className={`status status-${value}`}><i />{statuses[value] ?? value}</span>
-}
-
-function TaskProgress({ job, compact = false }: { job: Job; compact?: boolean }) {
-  const task = job.task_progress
-  const scan = job.scan_progress
-  const batches = task?.batches ?? (task?.batch ? [task.batch] : [])
-  const stage = batches.length > 1 ? `${batches.length} 张 GPU 并行识别` :
-    processingStages[task?.stage ?? (job.status === 'queued' ? 'queued' : 'processing')]
-  const seconds = task?.elapsed_seconds
-  const elapsed = seconds === undefined ? '' : seconds < 60 ? `${seconds} 秒` :
-    `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
-  const title = scan && job.scan_mode ? scanModeNames[job.scan_mode] : actionNames[job.action] ?? '处理'
-  const extracted = batches.reduce((sum, batch) => sum + (batch.extracted ?? 0), 0)
-  return <span className={`task-progress${compact ? ' task-progress-compact' : ''}`}>
-    <span className="task-stage" role={compact ? undefined : 'status'}>
-      {!compact && `${title} · `}{stage}
-    </span>
-    {scan ? <>
-      <progress aria-label="OCR 处理进度" max={scan.total} value={scan.completed + extracted} />
-      <span>已保存 {scan.completed} / {scan.total} 页</span>
-    </> : job.status === 'running' && !compact && <progress aria-label={title + '进度'} />}
-    {!compact && batches.map(batch => <span className="task-batch" key={batch.first}>
-      {batch.gpu !== undefined && `GPU ${batch.gpu} · `}
-      {batch.first === batch.last ? `第 ${batch.first} 页` : `第 ${batch.first}–${batch.last} 页`}
-      {batches.length > 1 && batch.stage && ` · ${processingStages[batch.stage]}`}
-      {batch.extracted !== undefined && ` · 本批已提取 ${batch.extracted} / ${batch.last - batch.first + 1} 页`}
-    </span>)}
-    {elapsed && !compact && <span className="task-elapsed">已用时 {elapsed}</span>}
-  </span>
 }
 
 function ProjectDashboard({ openProject }: { openProject: (project: Job) => void }) {
@@ -272,8 +226,11 @@ function ProjectDashboard({ openProject }: { openProject: (project: Job) => void
   ]
   const titles = pendingDelete ? [...pendingDelete.values()] : []
   return <section className="project-dashboard" aria-labelledby="project-title">
-    <div className="project-heading"><h1 id="project-title">电子书项目</h1>
-      <p>从 PDF 开始，复核内容并生成可阅读的电子书。</p></div>
+    <div className="project-heading">
+      <div><h1 id="project-title">电子书项目</h1>
+        <p>从 PDF 开始，复核内容并生成可阅读的电子书。</p></div>
+      <a className="button secondary" href={converterUrl}><BookOpen size={17}/>EPUB 转 AZW3</a>
+    </div>
     <dl className="project-stats">{stats.map(({ name, count, icon: Icon }) => <div key={name}>
       <dt><Icon size={18} aria-hidden />{name}</dt><dd>{count}</dd>
     </div>)}</dl>
@@ -362,6 +319,7 @@ const previewReviewCss = `
 [data-review-block] { cursor: pointer; }
 [data-review-corrected] { box-shadow: -4px 0 0 #26734d; }
 [data-review-block]:focus-visible, [data-review-block]:hover { outline: 1px dashed #287a64; outline-offset: 2px; }
+[data-review-linked] { outline: 2px solid #5d8d7c; background: #f0f7f3; }
 [data-review-selected] { outline: 2px solid #287a64; outline-offset: 2px; background: #ebf5ee; }
 [data-review-editing] { cursor: text; outline: 2px solid #287a64 !important; white-space: pre-wrap; min-height: 1em; }
 [data-review-editing].toc-lines { display: block; }
@@ -428,9 +386,10 @@ function updatePreviewBody(document: Document, previous: string, next: string, s
   return replaced
 }
 
-function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, selected, correctedBlocks, reviewControls, draft, onEdit, busy,
-  outlineTarget, onOutlineJump }: {
-  source: EpubSource; job: string; fontSize: number; page: number;
+function EbookPreview({ active, source, job, fontSize, page, onSelect, onDismiss, selected, correctedBlocks, reviewControls, draft, onEdit, busy,
+  outlineTarget, onOutlineJump, hovered, onHover }: {
+  hovered: string; onHover: (id: string) => void
+  active: boolean; source: EpubSource; job: string; fontSize: number; page: number;
   onSelect: (block: string) => boolean; onDismiss: () => void; selected: string; reviewControls: ReactNode;
   correctedBlocks: ReadonlySet<string>; draft: TextDraft | null; onEdit: (block: string, text: string) => void; busy: boolean
   outlineTarget: string; onOutlineJump: () => void
@@ -443,6 +402,13 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
   const [bodyVersion, setBodyVersion] = useState(0)
   const [reviewHost, setReviewHost] = useState<HTMLDivElement | null>(null)
   const selectBlock = useEffectEvent(onSelect)
+  const hoverBlock = useEffectEvent(onHover)
+  useLayoutEffect(() => {
+    const block = hovered && frameDocument?.getElementById(hovered)
+    if (!block) return
+    block.dataset.reviewLinked = ''
+    return () => { delete block.dataset.reviewLinked }
+  }, [frameDocument, hovered, bodyVersion])
   const dismissSelection = useEffectEvent(onDismiss)
   const changeText = useEffectEvent(onEdit)
   const readDraftText = useEffectEvent(() => draft?.text ?? '')
@@ -494,14 +460,14 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
     const block = frameDocument?.getElementById(outlineTarget)
     if (!block) return
     const frame = requestAnimationFrame(() => {
-      block.scrollIntoView({ block: 'center', inline: 'nearest' })
+      revealRegion(block)
       finishOutlineJump()
     })
     return () => cancelAnimationFrame(frame)
   }, [frameDocument, outlineTarget, bodyVersion])
 
   useLayoutEffect(() => {
-    if (!frameDocument) return
+    if (!frameDocument || !active) return
     const blocks = frameDocument.querySelectorAll<HTMLElement>(selector)
     for (const block of blocks) {
       block.tabIndex = 0
@@ -543,13 +509,21 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
       }
     }
     const outsideClick = (event: MouseEvent) => {
-      if (!(event.target as Element | null)?.closest?.('.source-region, dialog')) dismissSelection()
+      if (!(event.target as Element | null)?.closest?.('.source-panel, .editor-toolbar, .review-navigation, dialog')) dismissSelection()
     }
+    const pointAt = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse') hoverBlock(closestBlock(event.target)?.id ?? '')
+    }
+    const leave = () => hoverBlock('')
+    frameDocument.addEventListener('pointerover', pointAt)
+    frameDocument.addEventListener('pointerleave', leave)
     frameDocument.addEventListener('click', click)
     frameDocument.addEventListener('keydown', keydown)
     document.addEventListener('click', outsideClick)
     document.addEventListener('keydown', dismissOnEscape)
     return () => {
+      frameDocument.removeEventListener('pointerover', pointAt)
+      frameDocument.removeEventListener('pointerleave', leave)
       frameDocument.removeEventListener('click', click)
       frameDocument.removeEventListener('keydown', keydown)
       document.removeEventListener('click', outsideClick)
@@ -559,7 +533,7 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
         delete block.dataset.reviewBlock
       }
     }
-  }, [frameDocument, selector, bodyVersion])
+  }, [frameDocument, selector, bodyVersion, active])
 
   useLayoutEffect(() => {
     if (!frameDocument) return
@@ -643,7 +617,7 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
     body { overflow-wrap: anywhere; display: flow-root; }
     ${previewReviewCss}</style>`)
     .replaceAll('src="assets/', `src="${assets}`)
-  return <><iframe className="ebook-reader" title={`EPUB 流式内容 · 第 ${page} 页`}
+  return <><iframe className={active ? 'ebook-reader' : 'ebook-neighbor'} inert={!active} title={`EPUB 流式内容 · 第 ${page} 页`}
     sandbox="allow-same-origin" referrerPolicy="no-referrer" srcDoc={srcDoc} onLoad={event => {
       appliedSource.current = initialSource
       setFrameDocument(event.currentTarget.contentDocument)
@@ -652,29 +626,71 @@ function EbookPreview({ source, job, fontSize, page, onSelect, onDismiss, select
   </>
 }
 
-function PageContent({ summary, job, revision, onEpubLoaded, children }: {
-  summary: PageSummary; job: string; revision: string
-  onEpubLoaded: (source: EpubSource) => void
-  children: (epub: EpubSource | null, error: string) => ReactNode
+type PagePreview = { source: EpubSource | null; error: string }
+
+function PageContent({ pages, index, zoom, continuous, linked, onPage, job, revision, page, corrected,
+  mode, issuesOnly, onEpubLoaded, children }: {
+  pages: PageSummary[]; index: number; zoom: Zoom; continuous: boolean; linked: boolean; onPage: (n:number) => void
+  page: Page | null; corrected: ReadonlySet<string>; mode: EditorMode; issuesOnly: boolean
+  job: string; revision: string; onEpubLoaded: (source: EpubSource) => void
+  children: (epub: EpubSource | null, error: string, regions: Region[], views: PageViews,
+    previews: Map<number, PagePreview>) => ReactNode
 }) {
-  const [epub, setEpub] = useState<EpubSource | null>(null)
-  const [error, setError] = useState('')
+  const summary = pages[index]
+  const views = useReviewPages(pages, index, zoom, continuous, mode === 'preview', linked, onPage)
+  const [loaded, setLoaded] = useState(() => new Map<number, PagePreview>())
+  const neighbors = continuous && mode === 'preview'
   const finishLoad = useEffectEvent(onEpubLoaded)
   useEffect(() => {
-    if (summary.excluded) return
+    const nearby = neighbors ? [pages[index], pages[index+1], pages[index-1]] : [pages[index]]
+    const wanted = nearby.filter(item => item && !item.excluded).map(item => item.number)
     const control = new AbortController()
-    setError('')
-    api<EpubSource>(`/jobs/${job}/pages/${summary.number}/epub-source`, { signal: control.signal })
-      .then(source => {
+    // Keep the live frame through a save. Drop distant documents and only
+    // promote a neighbor if it belongs to the same revision.
+    setLoaded(previous => new Map([...previous].filter(([number, result]) =>
+      wanted.includes(number) && (number === summary.number || result.source?.revision === revision))))
+    for (const number of wanted) {
+      if (loaded.get(number)?.source?.revision === revision) continue
+      const store = (result: PagePreview) => {
         if (control.signal.aborted) return
-        setEpub(source)
-        finishLoad(source)
-      }).catch(problem => { if (!control.signal.aborted) setError(problem.message) })
+        setLoaded(previous => new Map(previous).set(number, result))
+        if (number === summary.number && result.source) finishLoad(result.source)
+      }
+      api<EpubSource>(`/jobs/${job}/pages/${number}/epub-source`, { signal: control.signal })
+        .then(source => store({source, error:''}))
+        .catch(problem => store({source:null, error:problem.message}))
+    }
     return () => control.abort()
-  }, [summary.excluded, job, revision, summary.number])
+  }, [pages, index, neighbors, job, revision])
 
+  const result = summary.excluded ? null : loaded.get(summary.number)
+  const epub = result?.source ?? null
+  const current = epub?.revision === revision ? epub : null
+  const regions = useMemo(() => page ? pageRegions(page, current?.xhtml ?? '', corrected, mode, issuesOnly) : [],
+    [page, current, corrected, mode, issuesOnly])
   return <div className="comparison-page" id={`compare-page-${summary.number}`}>
-    {children(epub, error)}
+    {children(mode === 'preview' ? epub : current, result?.error ?? '', regions, views, loaded)}
+  </div>
+}
+
+function PreviewStack({ view, previews, onPage, children }: {
+  view: PageViews['preview']; previews: Map<number, PagePreview>; onPage: (number:number) => void
+  children: (item: PageSummary, active: boolean, result?: PagePreview) => ReactNode
+}) {
+  const {stack, sheet, visible, size} = view
+  if (!stack) return null
+  return <div className="ebook-stack" style={{height:stack.height}}>
+    {visible.map(item => {
+      const {number, excluded} = item.page
+      const active = item === sheet
+      return <div key={number} data-page={number} aria-current={active ? 'page' : undefined}
+        className={`page-paper ${excluded ? 'deleted-page' : 'ebook-preview'}`}
+        style={{top:item.top, minHeight:size.height}}
+        onClick={active ? undefined : () => onPage(number)}>
+        {item.index > 0 && <span className="source-page-number" style={{height:pageGap}} aria-hidden>第 {number} 页</span>}
+        {children(item.page, active, previews.get(number))}
+      </div>
+    })}
   </div>
 }
 
@@ -741,28 +757,43 @@ function CorrectionIndex({ job, revision, onClose, onSelect }: {
   </dialog>
 }
 
-function BookOutline({ entries, onClose, onSelect }: {
-  entries: OutlineEntry[]; onClose: () => void; onSelect: (entry: OutlineEntry) => void
+function ExportDialog({job, disabled, onExport}: {
+  job: Job; disabled: boolean; onExport: (author: string) => Promise<boolean | undefined>
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => { dialog.current?.showModal() }, [])
-  return <dialog ref={dialog} className="history-dialog" aria-labelledby="book-outline-title" onClose={onClose}>
-    <header><h2 id="book-outline-title">目录</h2>
-      <IconButton label="关闭目录" onClick={() => dialog.current?.close()}><X size={18} /></IconButton></header>
-    {entries.length ? <ul className="outline">{entries.map((entry, index) =>
-      <li key={index}><button type="button" style={{ paddingInlineStart: 8 + Math.min(entry.level - 1, 4) * 12 }}
-        onClick={() => { dialog.current?.close(); onSelect(entry) }}>
-        <span>{entry.title}</span><small>{entry.source.page}</small>
-      </button></li>)}</ul> : <p>本书没有可提取的目录。</p>}
-  </dialog>
-}
-
-function ScanModeField({ available }: { available: ScanModes }) {
-  return <label>识别模式<select name="mode" defaultValue={available.advanced ? 'advanced' : 'basic'}>
-    {(['advanced', 'basic'] as const).map(mode => <option key={mode} value={mode} disabled={!available[mode]}>
-      {scanModeNames[mode]}{!available[mode] ? ' · 当前不可用' : ''}
-    </option>)}
-  </select></label>
+  const published = job.downloads.filter(name => name === 'book.epub' || name === 'book.azw3')
+  const [error, setError] = useState(false)
+  return <>
+    <button className="button primary export-trigger" type="button" aria-haspopup="dialog" onClick={() => {
+      setError(false)
+      dialog.current?.showModal()
+    }}><Download size={16}/>{published.length ? '下载与导出' : '导出电子书'}</button>
+    <dialog className="upload-dialog export-dialog" ref={dialog} aria-labelledby="export-title">
+      <div className="dialog-heading">
+        <div><h2 id="export-title">导出电子书</h2><p>{job.title}</p></div>
+        <IconButton label="关闭导出" onClick={() => dialog.current?.close()}><X size={18}/></IconButton>
+      </div>
+      {published.length > 0 && <div className="published-files">
+        {published.map(name => <a key={name} className="button secondary"
+          href={`/api/jobs/${job.id}/download/${name}`}><Download size={16}/>{labels[name]}</a>)}
+        {published.includes('book.azw3') && <KindleTransfer base={'/api/jobs/' + job.id}/>}
+        {job.downloads.includes('epubcheck.txt') && <a href={`/api/jobs/${job.id}/download/epubcheck.txt`} className="report-link">
+          <CheckCircle2 size={16}/>EPUBCheck 报告</a>}
+      </div>}
+      <form key={job.author} onSubmit={async event => {
+        event.preventDefault()
+        const author = String(new FormData(event.currentTarget).get('author') ?? '').trim()
+        if (await onExport(author)) dialog.current?.close()
+        else setError(true)
+      }}>
+        <label>书籍作者<input name="author" defaultValue={job.author ?? ''} maxLength={300}
+          placeholder="按原书署名填写" disabled={disabled} /></label>
+        {error && <p role="alert" className="error">提交失败，请关闭对话框查看错误信息。</p>}
+        <button className="button primary" type="submit" disabled={disabled}><Download size={16}/>
+          {job.status === 'ready' ? '重新导出' : '导出 EPUB 与 AZW3'}</button>
+      </form>
+    </dialog>
+  </>
 }
 
 function RescanDialog({ available, busy, error, onClose, onStart }: {
@@ -790,104 +821,6 @@ function RescanDialog({ available, busy, error, onClose, onStart }: {
         <button type="button" className="button secondary" disabled={busy} onClick={() => dialog.current?.close()}>取消</button>
         <button type="submit" className="button primary" disabled={busy}>开始重新识别</button>
       </div>
-    </form>
-  </dialog>
-}
-
-function UploadForm({ dialog, onCreate, available, limits }: {
-  dialog: React.RefObject<HTMLDialogElement | null>; onCreate: (job: Job) => void; available: ScanModes
-  limits: SettingsValues | null
-}) {
-  const [file, setFile] = useState<File | null>(null)
-  const [parserSelection, setParserSelection] = useState<string | null>(null)
-  const localScan = available.basic || available.advanced
-  const parser = parserSelection ?? (localScan ? 'ocr' : 'mineru')
-  const [error, setError] = useState('')
-  const [rangeError, setRangeError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const pdfLimit = Number(limits?.pdf_upload_mib)
-  const parserLimit = Number(limits?.parser_upload_mib)
-  const requestLimit = Number(limits?.gateway_request_mib)
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!file) { setError('请选择一个 PDF 文件。'); return }
-    const element = event.currentTarget
-    const form = new FormData(element)
-    if (file.size > pdfLimit * MIB) {
-      setError(`PDF 文件超过 ${uploadSize(pdfLimit)}。`)
-      return
-    }
-    const result = form.get('parser_file')
-    if (result instanceof File && result.size > parserLimit * MIB) {
-      setError(`模型结果文件超过 ${uploadSize(parserLimit)}。`)
-      return
-    }
-    if (file.size + (result instanceof File ? result.size : 0) > requestLimit * MIB) {
-      setError(`上传文件合计超过网关请求上限 ${uploadSize(requestLimit)}。`)
-      return
-    }
-    form.set('pdf_file', file)
-    setBusy(true)
-    setError('')
-    setRangeError('')
-    try {
-      const job = await api<Job>('/jobs', { method: 'POST', body: form })
-      onCreate(job)
-      element.reset()
-      setFile(null)
-      setParserSelection(null)
-      dialog.current?.close()
-    } catch (problem) {
-      const message = (problem as Error).message
-      if (message.startsWith('转换页码')) {
-        setRangeError(message)
-        element.querySelector<HTMLInputElement>('input[name="page_range"]')?.focus()
-      } else setError(message)
-    }
-    finally { setBusy(false) }
-  }
-  return <dialog ref={dialog} className="upload-dialog" onCancel={event => { if (busy) event.preventDefault() }}>
-    <form onSubmit={submit}>
-      <div className="dialog-heading"><div><h2>新建项目</h2><p>选择有权处理的本地 PDF，生成可以逐页复核的版本。</p></div>
-        <IconButton label="关闭" onClick={() => dialog.current?.close()} disabled={busy}><X size={19} /></IconButton>
-      </div>
-      <label className="drop-zone" onDragOver={event => event.preventDefault()}
-        onDrop={event => { event.preventDefault(); setFile(event.dataTransfer.files[0] ?? null) }}>
-        <FileUp size={27} aria-hidden />
-        <strong>{file?.name ?? '选择 PDF，或拖到此处'}</strong>
-        {limits && <span>PDF 最大 {uploadSize(pdfLimit)}</span>}
-        <input type="file" accept=".pdf,application/pdf" aria-label="PDF 文件"
-          onChange={event => setFile(event.currentTarget.files?.[0] ?? null)} />
-      </label>
-      <div className="field-pair">
-        <label>书名<input name="title" maxLength={300} placeholder="留空使用文件名" /></label>
-        <label>主要语言<select name="language"><option value="en">英语</option><option value="zh-Hans">简体中文</option>
-          <option value="zh-Hant">繁体中文</option><option value="ja">日语</option><option value="de">德语</option>
-          <option value="fr">法语</option><option value="es">西班牙语</option></select></label>
-      </div>
-      <label>转换页码范围<input name="page_range" maxLength={200} aria-invalid={!!rangeError}
-        aria-describedby={rangeError ? 'page-range-hint page-range-error' : 'page-range-hint'}
-        onChange={() => setRangeError('')} />
-        <span id="page-range-hint" className="range-hint">按 PDF 页码填写，例如 2-3,9。留空转换全书。</span>
-        {rangeError && <span id="page-range-error" className="error" role="alert">{rangeError}</span>}
-      </label>
-      <label>文档解析<select name="parser" value={parser}
-        aria-describedby={localScan ? undefined : 'local-ocr-hint'}
-        onChange={event => setParserSelection(event.target.value)}>
-        {localScan && <option value="ocr">扫描版 OCR · 正文转文字</option>}
-        <option value="mineru">MinerU 结果导入</option>
-        <option value="marker">Marker 结果导入</option><option value="paddleocr">PaddleOCR 结果导入</option>
-      </select></label>
-      {!localScan && <p id="local-ocr-hint" className="field-hint">本机 OCR 暂不可用，请上传已有的模型结果文件。</p>}
-      {parser === 'ocr' ? <ScanModeField available={available} /> :
-        <label>模型结果文件{limits && ` · 最大 ${uploadSize(parserLimit)}`}
-          <input name="parser_file" type="file" accept={parser === 'mineru' ? '.json,.zip' : '.json'} required />
-        </label>}
-      {error && <p className="error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" className="button secondary" disabled={busy}
-        onClick={() => dialog.current?.close()}>取消</button>
-        <button type="submit" className="button primary" disabled={busy}><Upload size={16} />
-          {busy ? '正在上传…' : '开始解析'}</button></div>
     </form>
   </dialog>
 }
@@ -1009,7 +942,7 @@ function SettingsPage({ section, onNavigate, onSave }: {
 }
 
 function App() {
-  const dialog = useRef<HTMLDialogElement>(null)
+  const [uploadOpen, setUploadOpen] = useState(false)
   const pendingPreviewSave = useRef<TextDraft | null>(null)
   const [active, setActive] = useState(() => new URLSearchParams(location.search).get('job') ?? '')
   const [activeProject, setActiveProject] = useState<Job | null>(null)
@@ -1022,11 +955,30 @@ function App() {
   const [sourceDraft, setSourceDraft] = useState<{ page: number; revision: string; text: string } | null>(null)
   const [historyForPage, setHistoryForPage] = useState<{ job: string; page: number; history: ReviewHistory } | null>(null)
   const [indexOpen, setIndexOpen] = useState(false)
-  const [outlineOpen, setOutlineOpen] = useState(false)
+  const [sidebarQuery] = useState(() => window.matchMedia('(max-width: 1120px)'))
+  const [narrow, setNarrow] = useState(sidebarQuery.matches)
+  const [navOpen, setNavOpen] = useState(!narrow)
+  const closeNavigation = useCallback(() => setNavOpen(false), [])
+  const [chapter, setChapter] = useState('')
+  useEffect(() => {
+    const resize = () => {
+      setNarrow(sidebarQuery.matches)
+      setNavOpen(!sidebarQuery.matches)
+    }
+    sidebarQuery.addEventListener('change', resize)
+    return () => sidebarQuery.removeEventListener('change', resize)
+  }, [sidebarQuery])
   const [outlineTarget, setOutlineTarget] = useState('')
   const [historyTarget, setHistoryTarget] = useState('')
   const [editorMode, setEditorMode] = useState<EditorMode>('preview')
+  const [issuesOnly, setIssuesOnly] = useState(false)
   const [fontSize, setFontSize] = useState(13)
+  const [zoom, setZoom] = useState<Zoom>('width')
+  const [marks, setMarks] = useState(true)
+  const [continuous, setContinuous] = useState(true)
+  const [linked, setLinked] = useState(true)
+  const [hovered, setHovered] = useState('')
+  useEffect(() => { setHovered('') }, [active, pageNumber, editorMode, linked])
   const [error, setError] = useState('')
   const [online, setOnline] = useState(false)
   const [mineru, setMineru] = useState(false)
@@ -1040,6 +992,7 @@ function App() {
   const firstSelectedPage = job?.page_ranges?.[0]?.[0] ?? 1
   const pageAvailable = !job?.page_ranges || job.page_ranges.some(([first, last]) => first <= pageNumber && pageNumber <= last)
   const pageIndex = book?.pages.findIndex(item => item.number === pageNumber) ?? -1
+  const summary = book?.pages[pageIndex]
   const previousPage = pageIndex > 0 ? book?.pages[pageIndex - 1]?.number : undefined
   const nextPage = pageIndex >= 0 ? book?.pages[pageIndex + 1]?.number : undefined
   const page = pageResult?.job === active && pageResult.data.number === pageNumber
@@ -1048,8 +1001,16 @@ function App() {
   const busy = actionBusy || job?.status === 'queued' || job?.status === 'running'
   const availableModes = { basic: mineru, advanced: advancedAvailable }
   const inPreview = editorMode === 'preview'
+  const dataView = editorMode === 'ocr' || editorMode === 'structure'
   const correctionDirty = !!correction && correction.text !== correction.original
   const hasDraft = !!sourceDraft || correctionDirty
+  const multiPage = continuous && !hasDraft && !!book && book.pages.length > 1
+  useEffect(() => {
+    if (!hasDraft) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [hasDraft])
   const retainedPages = book?.pages.filter(page => !page.excluded).length ?? job?.pages ?? 0
   const pageHistory = historyForPage?.job === active && historyForPage.page === pageNumber
     ? historyForPage.history : null
@@ -1186,7 +1147,10 @@ function App() {
     setCorrection(null)
     setSourceDraft(null)
     setIndexOpen(false)
-    setOutlineOpen(false)
+    setNavOpen(!narrow)
+    setIssuesOnly(false)
+    setContinuous(true)
+    setChapter('')
     setRescanOpen(false)
     setOutlineTarget('')
     setHistoryTarget('')
@@ -1207,9 +1171,10 @@ function App() {
     openProject(identifier, project)
   }
 
-  function goTo(number: number, target = '') {
+  const goTo = useCallback((number: number, target = '', fromSource = false) => {
     if (hasDraft) return
-    if (number !== pageNumber) document.querySelector('.editor-toolbar')?.scrollIntoView({ block: 'start' })
+    setChapter(target)
+    if (!fromSource && number !== pageNumber && window.matchMedia('(max-width: 720px)').matches) window.scrollTo(0, 0)
     if (number !== pageNumber) setPageResult(null)
     const url = new URL(location.href)
     if (number === 1) url.searchParams.delete('page')
@@ -1220,7 +1185,7 @@ function App() {
     setOutlineTarget('')
     setHistoryTarget('')
     setCorrection(null)
-  }
+  }, [hasDraft, pageNumber])
 
   function goToChange(change: Change) {
     if (hasDraft) return
@@ -1253,6 +1218,14 @@ function App() {
     if (!block || !pageReady || !revision || busy || sourceDraft ||
       (correctionDirty && correction?.block !== id)) return false
     setSelected(id)
+    if (block.kind === 'heading') setChapter(id)
+    if (linked) {
+      requestAnimationFrame(() => {
+        if (editText) return locatePreviewSource(true)
+        const target = document.querySelector<HTMLIFrameElement>('.ebook-reader')?.contentDocument?.getElementById(id)
+        if (target) revealRegion(target)
+      })
+    }
     if (correction?.block !== id) {
       const text = block.text
       setCorrection(editText && text !== null ? { block: id, text, original: text, revision } : null)
@@ -1311,9 +1284,17 @@ function App() {
     </>
   }
 
-  function locatePreviewSource() {
-    document.querySelector('.source-panel .source-region[aria-pressed="true"]')
-      ?.scrollIntoView({ block: 'center', inline: 'nearest' })
+  function locatePreviewSource(paneOnly = false) {
+    const target = document.querySelector('.source-panel .source-region[aria-pressed="true"]')
+    if (target) revealRegion(target, paneOnly)
+  }
+
+  function selectRegion(id: string, fromPdf: boolean) {
+    setSelected(id)
+    if (!linked) return
+    if (!fromPdf) { requestAnimationFrame(() => locatePreviewSource()); return }
+    const row = document.querySelector(`[data-region-id="${id}"]`)
+    if (row) revealRegion(row)
   }
 
   function clearPreviewSelection() {
@@ -1350,8 +1331,29 @@ function App() {
       .then(ok => { if (ok) clearPreviewSelection() })
   }
 
+  const navigateReview = useCallback((number: number, target?: string) => {
+    if (hasDraft) return
+    goTo(number, target)
+    if (target) {
+      setEditorMode('preview')
+      setOutlineTarget(target)
+    }
+  }, [goTo, hasDraft])
+
+  function followChapter(pane: HTMLDivElement) {
+    const frame = pane.querySelector<HTMLIFrameElement>('.ebook-reader')
+    if (!frame?.contentDocument || outlineTarget) return
+    const headings = frame.contentDocument.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]')
+    const limit = pane.getBoundingClientRect().top + pane.clientHeight * .35 - frame.getBoundingClientRect().top
+    let current = ''
+    for (const heading of headings) {
+      if (heading.getBoundingClientRect().top <= limit) current = heading.id
+    }
+    setChapter(current)
+  }
+
   const previewActions = selectedBlock && <>
-    <button type="button" className="button secondary" onClick={locatePreviewSource}>定位原文</button>
+    <button type="button" className="button secondary" onClick={() => locatePreviewSource()}>定位原文</button>
     {correctionActions(selectedBlock)}
     {correction?.block === selectedBlock.id &&
       <button type="button" className="button secondary" disabled={busy || correctionDirty || !pageReady}
@@ -1362,18 +1364,32 @@ function App() {
         onClick={() => editSelectedNote('delete')}>删除此条注释</button>}
   </>
 
-  return <div className="workbench">
+  return <div className={job && !settingsPage ? "workbench editor" : "workbench"}>
     <header className="topbar">
       <a className="brand" href="/" aria-label="BookForge 首页"><span className="brand-icon"><BookOpen size={21} /></span>
         <span>BookForge <span className="brand-ai">AI</span></span></a>
-      <span className="app-label">{settingsPage ? SETTINGS_LABELS[settingsPage] : job ? '原文对照编辑器' : '电子书项目'}</span>
+      {job && !settingsPage ? <div className="job-heading">
+        <IconButton label="返回项目" disabled={hasDraft} onClick={() => selectJob('')}><ArrowLeft size={17}/></IconButton>
+        <div className="job-name">
+          <h1 title={job.title}>{job.title}</h1>
+          <div className="job-meta">
+            <Status value={job.status} />
+            {job.page_ranges ? <span>转换范围 第 {pageRangeLabel(job.page_ranges)} 页</span> :
+              job.pages && <span>{job.pages} 页</span>}
+            {job.scan_mode && <span>{scanModeNames[job.scan_mode]}</span>}
+            {book && <span>版本 {book.revision.slice(0, 8)}</span>}
+          </div>
+        </div>
+      </div> : <span className="app-label">{settingsPage ? SETTINGS_LABELS[settingsPage] : '电子书项目'}</span>}
       <div className="top-actions"><span className={`connection ${online ? '' : 'offline'}`} role="status"><i />
         {online ? '本地服务在线' : '正在连接本地服务'}</span>
         {!settingsPage && <a className="button secondary shelf-trigger" href="/?shelf=1">
           <Library size={17} aria-hidden />书架</a>}
         {!settingsPage && <a className="button secondary settings-trigger" href={settingsUrl('system').href}
           target="_blank" rel="noopener" title="在新标签页打开设置"><SlidersHorizontal size={17} aria-hidden />设置</a>}
-        {!settingsPage && !job && <button className="button primary" type="button" onClick={() => dialog.current?.showModal()}>
+        {!settingsPage && job && revision && <ExportDialog key={job.id} job={job} disabled={busy || hasDraft}
+          onExport={author => act('export', {revision, kindle: true, author})} />}
+        {!settingsPage && !job && <button className="button primary" type="button" onClick={() => setUploadOpen(true)}>
           <Plus size={17} />新建项目</button>}</div>
     </header>
 
@@ -1381,197 +1397,185 @@ function App() {
       {settingsPage ? <SettingsPage key={settingsPage} section={settingsPage} onNavigate={navigateSettings}
         onSave={(section, values) => { if (section === 'system') setSystemLimits(values) }} /> :
       !job ? <ProjectDashboard openProject={project => selectJob(project.id, project)} /> : <section className="main-stage">
-        <button className="back-link" type="button" onClick={() => selectJob('')}>
-          <ArrowLeft size={16} />返回项目</button>
-        <div className="job-heading">
-          <div className="job-name"><div><h1 title={job.title}>{job.title}</h1>
-            <div className="job-meta"><Status value={job.status} />
-              {job.page_ranges ? <span>转换范围 第 {pageRangeLabel(job.page_ranges)} 页</span> :
-                job.pages && <span>{job.pages} 页</span>}{job.scan_mode && <span>{scanModeNames[job.scan_mode]}</span>}
-              {book && <span>版本 {book.revision.slice(0, 8)}</span>}</div></div></div>
-          <div className="job-actions">
-            {job.status === 'failed' && <button className="button secondary" onClick={() => void act('retry')}>重试</button>}
-            {(mineru || advancedAvailable) && (revision || job.status === 'failed') &&
-              <button className="button secondary" disabled={busy || hasDraft} onClick={() => {
-                setError('')
-                setRescanOpen(true)
-              }}>
-                <ScanLine size={16} />OCR 重新识别</button>}
-            {revision && <form className="export-book" key={JSON.stringify([job.id, job.author])} onSubmit={event => {
-              event.preventDefault()
-              const author = String(new FormData(event.currentTarget).get('author') ?? '').trim()
-              void act('export', { revision, kindle: true, author })
-            }}>
-              <label>书籍作者<input name="author" defaultValue={job.author ?? ''} maxLength={300}
-                placeholder="按原书署名填写" disabled={busy} /></label>
-              <button className={`button ${job.status === 'ready' ? 'secondary' : 'primary'}`} type="submit"
-                disabled={busy || hasDraft}><Download size={16} />{job.status === 'ready' ? '重新导出' : '导出 EPUB 与 AZW3'}</button>
-            </form>}
-            {job.downloads.filter(name => name === 'book.epub' || name === 'book.azw3').map(name =>
-              <a key={name} className={`button ${name === 'book.epub' ? 'secondary' : 'primary'}`}
-                href={`/api/jobs/${job.id}/download/${name}`}><Download size={16} />{labels[name]}</a>)}
-            {job.downloads.includes('book.azw3') && <KindleTransfer key={job.id} job={job.id} />}
-          </div>
-        </div>
+        {job.status === 'failed' && <div className="failed-actions">
+          <button className="button secondary" onClick={() => void act('retry')}>重试</button>
+          {!revision && (mineru || advancedAvailable) && <button className="button secondary" onClick={() => {
+            setError('')
+            setRescanOpen(true)
+          }}>OCR 重新识别</button>}
+        </div>}
         {rescanOpen && <RescanDialog available={availableModes} busy={busy} error={error} onClose={() => setRescanOpen(false)}
           onStart={mode => act('ocr', { mode })} />}
         {(job.error || error) && <div className="notice-error" role="alert">{error || job.error}</div>}
         {(job.status === 'queued' || job.status === 'running') && job.action !== 'review' && job.action !== 'undo' &&
-          <div className="ongoing">
+          <div className={revision ? "ongoing" : "ongoing first-run"}>
             <TaskProgress job={job} />
             {job.parser === 'ocr' && job.action === 'prepare' && revision && <span>当前显示重新识别前的版本。</span>}
           </div>}
         {revision && <>
           <div className="editor-toolbar">
-            <nav className="tabs editor-tabs" aria-label="编辑器视图">
-              {([['preview', 'EPUB 预览'], ['source', '源码']] as const).map(([key, name]) =>
-                <button key={key} className={editorMode === key ? 'tab-selected' : ''} type="button"
-                  onClick={() => {
-                    if (key !== editorMode) {
-                      setCorrection(null)
-                      setHistoryTarget('')
-                    }
-                    setEditorMode(key)
-                  }} aria-pressed={editorMode === key}
-                  disabled={key !== editorMode && correctionDirty}>{name}</button>)}
-            </nav>
-            {editorMode === 'preview' && <div className="reader-toolbar">
-              <label>预览字号 <input aria-label="预览字号" type="range" min={10} max={30} value={fontSize}
-                onChange={event => setFontSize(Number(event.currentTarget.value))} /><output>{fontSize}</output></label>
-            </div>}
-              <div className="page-nav"><IconButton label="上一页" disabled={hasDraft || previousPage === undefined}
-                onClick={() => { if (previousPage !== undefined) goTo(previousPage) }}><ChevronLeft size={18} /></IconButton>
-                <form className="page-jump" onSubmit={event => {
-                  event.preventDefault()
-                  const number = Number(pageInput)
-                  if (book?.pages.some(item => item.number === number)) goTo(number)
-                  else setPageInput(String(pageNumber))
-                }}>
-                  <input aria-label="跳转到 PDF 页码" inputMode="numeric" value={pageInput} disabled={hasDraft}
-                    onChange={event => setPageInput(event.currentTarget.value)} />
-                  <span> / {job.pages ?? '—'}</span>
-                </form><IconButton label="下一页" disabled={hasDraft || nextPage === undefined}
-                  onClick={() => { if (nextPage !== undefined) goTo(nextPage) }}><ChevronRight size={18} /></IconButton></div>
+            <button type="button" className="nav-switch" aria-label="导航" aria-expanded={navOpen} disabled={!book}
+              title={navOpen ? '收起目录与缩略图' : '展开目录与缩略图'} onClick={() => setNavOpen(!navOpen)}>
+              <PanelLeft size={17}/>导航
+            </button>
+            <div className="page-nav"><IconButton label="上一页" disabled={hasDraft || previousPage === undefined}
+              onClick={() => { if (previousPage !== undefined) goTo(previousPage) }}><ChevronLeft size={18} /></IconButton>
+              <form className="page-jump" onSubmit={event => {
+                event.preventDefault()
+                const number = Number(pageInput)
+                if (book?.pages.some(item => item.number === number)) goTo(number)
+                else setPageInput(String(pageNumber))
+              }}>
+                <input aria-label="跳转到 PDF 页码" inputMode="numeric" value={pageInput} disabled={hasDraft}
+                  onChange={event => setPageInput(event.currentTarget.value)} />
+                <span> / {job.pages ?? '—'}</span>
+              </form><IconButton label="下一页" disabled={hasDraft || nextPage === undefined}
+                onClick={() => { if (nextPage !== undefined) goTo(nextPage) }}><ChevronRight size={18} /></IconButton></div>
+            {(inPreview || dataView) && <button type="button" className="link-switch" aria-label="联动定位" aria-pressed={linked}
+              title={inPreview && multiPage ? '原文和 EPUB 双向同步滚动，悬停高亮，点击定位另一栏' : '悬停同步高亮，点击定位另一栏'} onClick={() => setLinked(!linked)}><Link2 size={15}/>联动定位</button>}
+            <div className="page-tools">
+              {inPreview && correctedBlocks.size > 0 && !page?.excluded && <span className="correction-key">已修正</span>}
+              {(mineru || advancedAvailable) && <button type="button" disabled={busy || hasDraft}
+                aria-label="OCR 重新识别" title="OCR 重新识别" onClick={() => { setError(''); setRescanOpen(true) }}>
+                <ScanLine size={16}/><span>OCR 重新识别</span></button>}
+              <button type="button" aria-label="修正记录" title="修正记录" disabled={hasDraft}
+                onClick={() => setIndexOpen(true)}><Clock3 size={16}/><span>修正记录</span></button>
+              <a href={settingsUrl('layout').href} target="_blank" rel="noopener" aria-label="排版设置" title="排版设置">
+                <SlidersHorizontal size={16}/><span>排版设置</span></a>
+            </div>
           </div>
-          {book && <div className="page-tools">
-            {inPreview && correctedBlocks.size > 0 &&
-              book.pages.some(item => item.number === pageNumber && !item.excluded) &&
-              <span className="correction-key">已修正</span>}
-            <button type="button" className="button secondary history-open" disabled={hasDraft}
-              onClick={() => setIndexOpen(true)}><Clock3 size={15} aria-hidden />修正记录</button>
-            <button type="button" className="button secondary history-open" disabled={hasDraft}
-              onClick={() => setOutlineOpen(true)}><ListTree size={15} aria-hidden />目录</button>
-          </div>}
           {indexOpen && <CorrectionIndex key={`${job.id}:${revision}`} job={job.id} revision={revision}
             onClose={() => setIndexOpen(false)} onSelect={goToChange} />}
-          {outlineOpen && book && <BookOutline
-            entries={book.outline.filter(entry => book.pages.some(item => item.number === entry.source.page && !item.excluded))}
-            onClose={() => setOutlineOpen(false)} onSelect={entry => {
-              goTo(entry.source.page, entry.target)
-              setEditorMode('preview')
-              setOutlineTarget(entry.target)
-            }} />}
-          {book?.pages.filter(summary => summary.number === pageNumber).map(summary => <PageContent
-            key={`${job.id}:${summary.number}`} summary={summary} job={job.id} revision={revision}
-            onEpubLoaded={finishPreviewSave}>
-            {(epub, loadError) => <>
-          <div className="review-grid">
-          <section className="panel source-panel" aria-label={`第 ${summary.number} 页原文`}>
-            <div className="panel-header"><div><FileText size={17} /><h2>原文 · 第 {summary.number} 页</h2></div></div>
-            <div className="panel-body">
-              <div className="page-paper">
-              <div className="sheet" style={{ aspectRatio: `${summary.width}/${summary.height}` }}>
-                <img src={`/api/jobs/${job.id}/pages/${summary.number}/original`} alt={`原始 PDF 第 ${summary.number} 页`} />
-                {!summary.excluded && editorMode !== 'source' && blocks.flatMap((block, blockIndex) => block.sources
-                  .filter(source => source.page === summary.number).map(({ bbox }, index) =>
-                    <button key={`${block.id}-${index}`} type="button" aria-label={`定位内容块 ${blockIndex + 1}`}
-                      aria-pressed={selected === block.id}
-                      className={`source-region ${selected === block.id ? 'region' : ''}`}
-                      onClick={() => {
-                        if (!selectPreviewBlock(block.id, false)) return
-                        document.querySelector<HTMLIFrameElement>('.ebook-reader')?.contentDocument
-                          ?.getElementById(block.id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-                      }}
-                      style={regionStyle(bbox, summary)} />))}
-              </div>
-              </div>
-            </div>
-          </section>
-          <section className="panel inspect-panel" aria-label="电子书对照">
-            <div className="panel-header"><div><BookOpen size={17} /><h2>电子书 · 第 {summary.number} 页</h2></div>
-              <div className="panel-actions">
-              {!summary.excluded && inPreview && <button type="button" className="button secondary page-include"
-                disabled={busy || !pageReady || hasDraft || summary.fallback}
-                onClick={() => void act('review', { revision, page: pageNumber, use_source_image: true })}>
-                <ShieldCheck size={15} />用原图保留此页</button>}
-              <button type="button" className="button secondary page-include" disabled={busy || hasDraft ||
-                (!summary.excluded && retainedPages <= 1)} onClick={() => {
-                  if (!summary.excluded && !window.confirm(`将第 ${summary.number} 页从电子书中删除？原 PDF 页仍保留。`)) return
-                  void act('review', { revision, page: summary.number, excluded: !summary.excluded })
-                }}>{summary.excluded ? '恢复此页' : '删除此页'}</button>
-              </div>
-            </div>
-            <div className="panel-body">
-            {summary.excluded && <div className="page-paper deleted-page">此页已从电子书删除。恢复后可继续编辑。
-              {historyAt()}</div>}
-            {!summary.excluded && editorMode === 'preview' && <div className="page-paper ebook-preview">
-              {epub ? <EbookPreview source={epub} job={job.id} fontSize={fontSize} page={summary.number}
-                onSelect={selectPreviewBlock} selected={selected} draft={correction} correctedBlocks={correctedBlocks} busy={busy}
-                outlineTarget={outlineTarget} onOutlineJump={() => setOutlineTarget('')}
-                onDismiss={() => { if (selected && !correctionDirty && !busy) clearPreviewSelection() }}
-                onEdit={(block, text) => setCorrection(draft => draft?.block === block ? { ...draft, text } : draft)}
-                reviewControls={selectedBlock && <aside aria-label="当前内容块审核">
-                  {correction?.block === selectedBlock.id ? textCorrection(correction, previewActions) :
-                    <div className="move-controls">{previewActions}</div>}
-                  {historyAt('review', selectedBlock.id)}
-                  {(error || job.error) && <p className="error" role="alert">{error || job.error}</p>}
-                </aside>} /> :
-                <p className="muted reader-loading" role="status">{loadError || '正在加载 EPUB 预览…'}</p>}
-              {epub && loadError && <p className="error" role="alert">{loadError}</p>}
-              {historyAt('review')}
-              {historyAt('page')}
-            </div>}
-            {!summary.excluded && editorMode === 'source' && <div className="page-paper source-code">
-              {sourceDraft?.page === summary.number ? <form className="source-editor" onSubmit={event => {
-                event.preventDefault()
-                void act('review', { revision, page: summary.number, page_source: sourceDraft.text })
-              }}>
-                <label>第 {summary.number} 页 XHTML<textarea value={sourceDraft.text} spellCheck={false} rows={20}
-                  onChange={event => setSourceDraft({ ...sourceDraft, text: event.currentTarget.value })} /></label>
-                <p className="muted">可编辑文字和内联样式，例如 <code>style="text-align:center"</code>。</p>
-                {(error || job.error) && <p className="error" role="alert">{error || job.error}</p>}
-                <div className="move-controls">
-                  <button type="button" className="button secondary" disabled={busy} onClick={() => setSourceDraft(null)}>取消编辑</button>
-                  <button type="submit" className="button primary" disabled={busy || !sourceDraft.text.trim()}>保存源码</button>
-                </div>
-              </form> : epub ? <>
-                <button className="button secondary" disabled={busy || hasDraft || epub.revision !== revision} onClick={() => {
-                  setSourceDraft({ page: summary.number, revision, text: epub.xhtml })
-                }}>编辑源码</button>
-                <pre aria-label="EPUB XHTML 源码"><code>{epub.xhtml}</code></pre>
-              </> :
-                <p className="muted" role="status">{loadError || '正在加载 XHTML 源码…'}</p>}
-              {historyAt('source')}
-              {historyAt('page')}
-            </div>}
-            </div>
-          </section>
+          <div className="editor-workspace">
+            {book && <ReviewNavigation key={job.id} book={book} page={page} job={job.id} number={pageNumber}
+              open={navOpen} target={chapter} disabled={hasDraft} narrow={narrow} close={closeNavigation} onJump={navigateReview} />}
+            {book && summary && <PageContent
+              key={job.id} pages={book.pages} index={pageIndex} job={job.id} revision={revision}
+              zoom={zoom} continuous={multiPage} linked={linked} onPage={number => goTo(number, '', true)}
+              page={pageReady ? page : null} mode={editorMode} corrected={correctedBlocks} issuesOnly={issuesOnly}
+              onEpubLoaded={finishPreviewSave}>
+              {(epub, loadError, regions, views, previews) => <div className="review-grid">
+                <SourcePanel pages={book.pages} index={pageIndex} onPage={number => goTo(number, '', true)}
+                  view={views.original} continuous={multiPage} onContinuous={setContinuous}
+                  dirty={hasDraft} job={job.id} regions={regions} selected={selected}
+                  zoom={zoom} onZoom={setZoom} marks={marks} onMarks={setMarks} hovered={linked ? hovered : ''} onHover={setHovered}
+                  onDismiss={() => { if (!hasDraft) clearPreviewSelection() }}
+                  onSelect={(id, omitted) => {
+                    if (dataView) selectRegion(id, true)
+                    else if (!omitted) selectPreviewBlock(id, false)
+                    else if (!hasDraft) { clearPreviewSelection(); setSelected(id) }
+                  }} />
+                <section className="panel inspect-panel" aria-label="电子书对照">
+                  <div className="panel-header">
+                    <h2 className="inspect-title" title="电子书"><BookOpen size={17}/><span className="sr-only">电子书 · 第 {summary.number} 页</span></h2>
+                    <nav className="tabs editor-tabs" aria-label="编辑器视图">
+                      {([['preview', 'EPUB 预览'], ['ocr','OCR 原文'], ['source', '源码'], ['structure','结构数据']] as const).map(([key, name]) =>
+                        <button key={key} className={editorMode === key ? 'tab-selected' : ''} type="button"
+                          onClick={() => {
+                            if (key !== editorMode) {
+                              document.querySelector('.inspect-panel .panel-body')?.scrollTo(0,0)
+                              clearPreviewSelection()
+                              setIssuesOnly(false)
+                              setOutlineTarget('')
+                            }
+                            setEditorMode(key)
+                          }} aria-pressed={editorMode === key}
+                          disabled={key !== editorMode && hasDraft}>{name}</button>)}
+                    </nav>
+                    {editorMode === 'preview' && <div className="reader-toolbar">
+                      <label>预览字号 <input aria-label="预览字号" type="range" min={10} max={30} value={fontSize}
+                        onChange={event => setFontSize(Number(event.currentTarget.value))} /><output>{fontSize}</output></label>
+                    </div>}
+                  </div>
+                  <div className={inPreview ? 'panel-body ebook-canvas' : 'panel-body'}
+                    ref={inPreview ? views.preview.viewport : undefined} key={inPreview ? 'preview' : summary.number}
+                    tabIndex={0} aria-label="电子书浏览区" onScroll={e => followChapter(e.currentTarget)}>
+                    {dataView && (pageReady && page && (editorMode === 'ocr' || summary.excluded || epub) ?
+                      <ReviewData key={editorMode} page={page} job={job.id} revision={revision} ocr={editorMode === 'ocr'}
+                        regions={regions} issuesOnly={issuesOnly} filter={on => { setIssuesOnly(on); setSelected('') }}
+                        hovered={linked ? hovered : ''} hover={setHovered} selected={selected} select={id => selectRegion(id, false)}/>
+                      : <p className="muted" role="status">{loadError || '正在加载识别记录…'}</p>)}
+                    {inPreview && <PreviewStack view={views.preview} previews={previews} onPage={number => goTo(number, '', true)}>
+                      {(item, current, result) => item.excluded ? <>此页已从电子书删除。恢复后可继续编辑。
+                        {current && historyAt()}</> : <>
+                        {result?.source ? <EbookPreview active={current} source={result.source} job={job.id}
+                          fontSize={fontSize} page={item.number}
+                          onSelect={selectPreviewBlock} hovered={current && linked ? hovered : ''} onHover={setHovered}
+                          selected={current ? selected : ''} draft={current ? correction : null} correctedBlocks={correctedBlocks} busy={busy}
+                          outlineTarget={current && pageReady ? outlineTarget : ''} onOutlineJump={() => {
+                            if (linked) locatePreviewSource(true)
+                            setOutlineTarget('')
+                          }}
+                          onDismiss={() => { if (selected && !correctionDirty && !busy) clearPreviewSelection() }}
+                          onEdit={(block, text) => setCorrection(draft => draft?.block === block ? { ...draft, text } : draft)}
+                          reviewControls={current && selectedBlock && <aside aria-label="当前内容块审核">
+                            {correction?.block === selectedBlock.id ? textCorrection(correction, previewActions) :
+                              <div className="move-controls">{previewActions}</div>}
+                            {historyAt('review', selectedBlock.id)}
+                            {(error || job.error) && <p className="error" role="alert">{error || job.error}</p>}
+                          </aside>} /> :
+                          <p className="muted reader-loading" role="status">{result?.error || '正在加载 EPUB 预览…'}</p>}
+                        {current && historyAt('review')}
+                        {current && historyAt('page')}
+                      </>}
+                    </PreviewStack>}
+                    {editorMode === 'source' && summary.excluded && <div className="page-paper deleted-page">此页已从电子书删除。恢复后可继续编辑。
+                      {historyAt()}</div>}
+                    {!summary.excluded && editorMode === 'source' && <div className="page-paper source-code">
+                      {sourceDraft?.page === summary.number ? <form className="source-editor" onSubmit={event => {
+                        event.preventDefault()
+                        void act('review', { revision, page: summary.number, page_source: sourceDraft.text })
+                      }}>
+                        <label>第 {summary.number} 页 XHTML<textarea value={sourceDraft.text} spellCheck={false} rows={20}
+                          onChange={event => setSourceDraft({ ...sourceDraft, text: event.currentTarget.value })} /></label>
+                        <p className="muted">可编辑文字和内联样式，例如 <code>style="text-align:center"</code>。</p>
+                        {(error || job.error) && <p className="error" role="alert">{error || job.error}</p>}
+                        <div className="move-controls">
+                          <button type="button" className="button secondary" disabled={busy} onClick={() => setSourceDraft(null)}>取消编辑</button>
+                          <button type="submit" className="button primary" disabled={busy || !sourceDraft.text.trim()}>保存源码</button>
+                        </div>
+                      </form> : epub ? <>
+                        <button className="button secondary" disabled={busy || hasDraft || epub.revision !== revision} onClick={() => {
+                          setSourceDraft({ page: summary.number, revision, text: epub.xhtml })
+                        }}>编辑源码</button>
+                        <pre aria-label="EPUB XHTML 源码"><code>{epub.xhtml}</code></pre>
+                      </> :
+                        <p className="muted" role="status">{loadError || '正在加载 XHTML 源码…'}</p>}
+                      {historyAt('source')}
+                      {historyAt('page')}
+                    </div>}
+                  </div>
+                  {inPreview && views.preview.destination && <span className="source-destination">第 {views.preview.destination} 页</span>}
+                  <div className="panel-actions">
+                    {dataView ? <span>第 {summary.number} 页 · {editorMode === 'ocr' ? 'OCR 原文' : '页面结构'} · 只读</span> : <>
+                    <span>{summary.excluded ? '已删除' : summary.fallback ? '整页原图' :
+                      page && `${blocks.length} 个内容块${page.omissions?.length ? ' · ' + page.omissions.length + ' 处省略' : ''}`}</span>
+                    {!summary.excluded && inPreview && <button type="button" className="button secondary page-include"
+                      disabled={busy || !pageReady || hasDraft || summary.fallback}
+                      onClick={() => void act('review', { revision, page: pageNumber, use_source_image: true })}>
+                      <ShieldCheck size={15} />用原图保留此页</button>}
+                    <button type="button" className="button secondary page-include" disabled={busy || hasDraft ||
+                      (!summary.excluded && retainedPages <= 1)} onClick={() => {
+                        if (!summary.excluded && !window.confirm(`将第 ${summary.number} 页从电子书中删除？原 PDF 页仍保留。`)) return
+                        void act('review', { revision, page: summary.number, excluded: !summary.excluded })
+                      }}>{summary.excluded ? '恢复此页' : '删除此页'}</button>
+                    </>}
+                  </div>
+                </section>
+              </div>}
+            </PageContent>}
           </div>
-          {!summary.excluded && inPreview && job.status === 'ready' && <div className="review-footer">
-              <a href={`/api/jobs/${job.id}/download/epubcheck.txt`} className="report-link">
-                <CheckCircle2 size={16} />EPUBCheck 报告</a>
-          </div>}
-          </>}
-          </PageContent>)}
           {!book && <p role="status">正在加载电子书…</p>}
         </>}
         {!revision && !busy && <section className="empty-stage compact"><FileText size={28} />
           <p>解析完成后可以逐页对照 PDF 来源。</p></section>}
       </section>}
     </main>
-    {!settingsPage && <UploadForm dialog={dialog} available={availableModes} limits={systemLimits}
+    {!settingsPage && uploadOpen && <UploadForm onClose={() => setUploadOpen(false)} available={availableModes} limits={systemLimits}
       onCreate={newJob => selectJob(newJob.id, newJob)} />}
   </div>
 }
 
-createRoot(document.getElementById('root')!).render(new URLSearchParams(location.search).has('shelf') ? <Bookshelf /> : <App />)
+const route = new URLSearchParams(location.search)
+createRoot(document.getElementById('root')!).render(
+  route.has('shelf') ? <Bookshelf /> : route.get('tool') === 'epub-to-azw3' ? <EpubConverter /> : <App />)

@@ -2,6 +2,52 @@
 
 2026-12-05 北京时间。本地工作台已跑通 PDF → OCR → 带来源的 BookIR → 对照复核 → EPUBCheck → EPUB / Kindle AZW3。四阶段基准已验收。接手单本教材时，先核对项目 ID、原 PDF 物理页和当前修订，同一本书在工作台里有多个项目。[阶段验收](docs/ACCEPTANCE.md) · [转换与保真标准](docs/CONVERSION_STANDARD.md)
 
+## 2026-12-30 独立 EPUB 转 AZW3
+
+**失效目录链接修复已验收。** 独立转换器遇到仅有 `RSC-012` 的单页错误时，逐条对照原书 NCX 的目标文件和标题。全部唯一指向同一目标章节的开头时，只改副本的失效链接并重新运行 EPUBCheck。结果页提供修复副本和两次报告。原任务复验共 1803 个归档文件，仅目录页 337 个链接发生变化，7 个有效链接保持原样，复检零错误零警告。AZW3 回转后核对全部 807 条导航标题与顺序均一致，807 个导航目标和原目录页 344 个链接全部可解析。两个文件下载哈希与服务端相同，USB 包内 AZW3 一致。未写入 Kindle 实机。
+
+复验通过 `npm --prefix frontend run build`、`.venv-workbench/bin/python -m unittest discover -s tests -q`（97 项）、`node frontend/scripts/check-converter.mjs` 及 `BOOKFORGE_CHECK_EPUB=.cache/workbench/epub-converter/repair/broken-contents.epub BOOKFORGE_CHECK_REPAIRS=1 node frontend/scripts/check-converter.mjs`。测试源由 `tests/test_epub_conversion.py` 的 `broken_contents` 生成。覆盖歧义、额外警告、复检失败、下载内容完整性及 320 px 窄屏。记录位于 `.cache/workbench/epub-converter/repair/`。详见[运行手册](docs/OPERATIONS.md#独立转换-epub-到-azw3)。
+
+**本机转换和下载已验收。** 从首页「EPUB 转 AZW3」或[独立页面](http://127.0.0.1:18088/?tool=epub-to-azw3)进入。上传现有 EPUB 后先运行 EPUBCheck，再由 Calibre 生成 AZW3。独立任务不写项目表，使用本地临时目录和文件锁，刷新可恢复进度，服务重启可重试，任务结束 24 小时后清理。复用「传到 Kindle」与 USB 导入包。支持范围见[运行手册](docs/OPERATIONS.md#独立转换-epub-到-azw3)。
+
+已通过 `npm --prefix frontend run build`、`.venv-workbench/bin/python -m unittest discover -s tests -q`（94 项）、`node frontend/scripts/check-converter.mjs`、隔离环境 `bash .cache/workbench/review-editor/isolated-check.sh` 及 `git diff --check`。浏览器覆盖中文下载名、转换中刷新、无效文件、过期链接、320 px 窄屏和 USB 包。使用 `.cache/mineru/bin/python .cache/workbench/epub-converter/check-mineru.py` 调用本机 MinerU 4.2.3 的 Gradio 下载函数，以 26 页基准的解析包生成测试输入。EPUBCheck 零错误零警告，AZW3 为 1750275 字节，USB 包内文件和直接下载逐字节相同。带加密标记的文件返回 422，容器结构错误的文件仅提供报告，下载 AZW3 返回 409。记录和截图位于 `.cache/workbench/epub-converter/`。未写入 Kindle 实机。原有两本 566 页教材仍为 `8440f771` 和 `221d964b`，状态均为已发布。
+
+## 2026-12-29 对照编辑器
+
+**EPUB 预览连续翻页和双向同步已验收。** 「连续」控制左右两栏，配合「联动定位」按 PDF 页码与页内进度同步。关闭联动后同页内独立滚动。预览按实际重排高度排列，只保留当前页和相邻页的 XHTML，只有当前页可以编辑。已删除页保留恢复提示，编辑草稿临时锁页。预览和导出仍使用原有 BookIR 与逐页 XHTML，本次未改动导出逻辑。
+
+复验通过 `npm --prefix frontend run build`、`node frontend/scripts/check-review.mjs`、`bash .cache/workbench/review-editor/isolated-check.sh` 及 `bash .cache/workbench/review-editor/sync-range.sh`。覆盖两侧滚轮、联动开关、字号 13 ↔ 24、首尾页、已删除页、手机布局、草稿保存及撤销、导出下载、两侧分别浏览选页 2 → 3 → 9 → 3 → 2。测试发现的窄屏重排中断翻页和恢复联动后偏移已修复并加入回归。Chrome 实测从 EPUB 滚到第 4 页，再从原文回第 3 页，两栏均回到原位（原文 2058 px，预览 1427 px）。两个 566 页正式项目仍为 `8440f771`、`221d964b`。记录见 `.cache/workbench/review-editor/sync-*.log`、`sync-epub.png` 与 `.cache/workbench/visual.json`。
+
+**原文连续翻页已验收。** 默认开启「连续」，按项目所选的 PDF 物理页顺序上下滚动，只加载可见页和附近页。原文中心页决定页码、地址、侧栏、版式标注及右侧对照内容。编辑草稿时暂时锁定当前页，保存或取消后恢复原模式。只读预览最多缓存两份修订，按原 PDF、BookIR 及资源文件的状态检查是否需重新验证。下载与导出仍独立校验。操作见[运行手册](docs/OPERATIONS.md)。
+
+封面满页标注的编号限制在纸张边界内，纸张尺寸不变时保留相对页首的滚动位置。桌面 Chrome 适应宽度下实测第 2 → 1 → 2 页，原文滚动位置 820 → 560 → 820 px，浏览区保持 725 × 629 px，无横向溢出。回归测试见 `frontend/scripts/check-review.mjs`，修复前后的日志为 `continuous-cover-before.log`、`continuous-cover.log`。
+
+复验通过 `npm --prefix frontend run build`、`.venv-workbench/bin/python -m unittest discover -s tests -q`（89 项）、`node frontend/scripts/check-review.mjs` 和隔离环境 `bash .cache/workbench/review-editor/isolated-check.sh`。覆盖滚轮跨页、键盘、拖动到书中间、首尾边界、单页切换、手机跨页及校订保存。隔离选页 `bash .cache/workbench/review-editor/selection-probe.sh` 实测 2 → 3 → 9 → 3 → 2。一次保存后的位置检查曾失败，补充等待新标注和下一帧后全流程通过，五次独立复测原文位置差均约 0.47 px。记录位于 `.cache/workbench/review-editor/` 下的 `continuous*.log`、`scroll-save-probe.log` 和 `continuous.png`。正式教材仍是 `8440f771` 与 `221d964b`，没有重新识别或改动导出文件。
+
+**原文滚动抖动已修复。** [教材第 31 页](http://127.0.0.1:18088/?job=e91620d4-6fc6-481d-ba39-8307f1ac5e1a&page=31) 在 Chrome 1864 × 871、导航展开、100% 缩放时，图片助手浮层会引出窗口滚动条，两栏各从 725 px 缩至 718 px。现在桌面双栏限制窗口外溢，窄屏和高度低于 460 px 的窗口仍可整页滚动。原文栏预留滚动条宽度，消除「适应宽度」在临界高度反复缩放。实测浮层显隐、拖动至页底再返回时两栏宽度均保持 725 px，原文滚动位置 0 → 342 → 0 px，右栏及窗口位置不变。
+
+复验通过 `npm --prefix frontend run build`、`node frontend/scripts/check-review.mjs`。浏览器脚本启用可见滚动条，覆盖模拟浮层、实际拖动和连续帧宽度检查。旧版和修复后的复验记录见 `.cache/workbench/review-editor/scroll-regression-before.log`、`scroll-regression.log`、`scroll-before.log`、`scroll-after.log`。未修改教材或导出文件。
+
+**界面第四阶段已验收。** 编辑器新增只读「OCR 原文」与「结构数据」，支持双向定位、筛选异常、核对原始页 JSON 和当前页结构。「OCR 异常」保留识别时的问题，「待复核」反映本次修订待确认的内容。第 30 页实测 13 项原始记录、12 个 EPUB 内容块和 1 处省略。两个正式教材项目仍为 `8440f771`、`221d964b`，均已发布，没有重新 OCR 或写入修订。
+
+任务详情显示工作台实际排队和主进程响应状态、按卡批次、提取与已保存页数和 OCR 剩余时间估算。隔离环境运行 `bash .cache/workbench/review-editor/check-queue.sh`，在工作进程启动前提交 26 页基准的 `2-3,9`，确认显示等待原因后启动 Basic CPU。已保存 2 / 3 页时出现动态估时，随后生成预览进入复核。第 2 页原始 JSON 物理页码匹配，范围外第 1 页返回 404。复验日志 `.cache/workbench/review-editor/phase4-queue.log`，截图 `sandbox-4c7Bel/queue.png`、`sandbox-4c7Bel/estimate.png`。本次读取两张 V100 的真实状态，没有提交 Advanced 扫描。
+
+前端构建、87 项 Python 测试、`node frontend/scripts/check-import.mjs`、`node frontend/scripts/check-review.mjs`、独立数据库和队列上的 `npm --prefix frontend run check:ui` 与 `git diff --check` 均通过。截图与日志在 `.cache/workbench/review-editor/`，包含 `ocr.png`、`issues.png` 及 `phase4-*.log`。详见[运行手册](docs/OPERATIONS.md)。
+
+**界面第三阶段已验收。** 「新建项目」支持本地 PDF 预览、页码与缩放、双端选页、多段页码合并计数及真实上传进度。新建和重扫通过 Celery 只读查询 CPU 主进程与单卡 GPU 进程，工作台队列和 GPU 负载分别显示。实测两张 V100 的宿主机卡号、可用显存及利用率。新增前端依赖 `pdfjs-dist`，工作台本地提供解码器和字体。见[运行手册](docs/OPERATIONS.md)。
+
+复验通过 `npm --prefix frontend run build`、`.venv-workbench/bin/python -m unittest discover -s tests -q`（84 项）及 `node frontend/scripts/check-import.mjs`。对既有 159.43 MiB、566 页教材预览第 1、30、31 页，测试多段选页、文件切换、损坏 PDF、移动端宽度，拦截非 GET 请求，未提交教材。隔离环境 `npm --prefix frontend run check:ui` 使用 26 页基准实际上传、导入、校订、导出、下载和清理通过。记录见 `.cache/workbench/review-editor/phase3-*.log`、`cover.png`、`pick-range.png`、`pick-mobile.png`。
+
+**界面第二阶段已验收。** 工作台现用可收起的目录与缩略图侧栏，PDF 和 EPUB 各自滚动。目录支持折叠、搜索和定位，缩略图按需加载，支持待复核、已修正、含原图、有省略区域和已删除筛选。下载、作者、重新导出、传到 Kindle 和 EPUBCheck 报告在「下载与导出」内。手机上「导航」打开浮动面板，原文和预览上下排列。详见[操作步骤](docs/OPERATIONS.md)。
+
+本机 18088 只读复验 [原教材第 30 页](http://127.0.0.1:18088/?job=e91620d4-6fc6-481d-ba39-8307f1ac5e1a&page=30)（`8440f771`，8 项目录，另显示本页标题）和 [全书校订项目](http://127.0.0.1:18088/?job=5bad4e65-075c-42e2-9337-a9699dfe485a&page=30)（`221d964b`，369 项目录，搜索「理性人考虑边际量」定位至第 32 页）。两者均为 566 页，保留各自原修订及既有发布文件。未对教材发起 OCR、保存或导出。
+
+复验命令同下。前端构建、82 项 Python 测试、只读 Chrome 测试通过。覆盖 320 至 1440 像素视口、独立滚动、目录、缩略图和手机编辑。另在独立 PostgreSQL、Redis、数据目录与本地 API、Celery 上运行 `BOOKFORGE_URL=http://127.0.0.1:<测试端口> npm --prefix frontend run check:ui`，上传、校订、撤销、导出、下载、刷新及删除测试项目通过。结果见 `.cache/workbench/visual.json` 和 `.cache/workbench/review-editor/phase2-{browser,python}.log`，截图同目录。此次无 Kindle 实机写入。
+
+**界面第一阶段已验收。** 在现有[第 30 页](http://127.0.0.1:18088/?job=e91620d4-6fc6-481d-ba39-8307f1ac5e1a&page=30)（修订 `8440f771`）检查原文缩放、适应整页与宽度、悬停与点击联动、未保存草稿保护和省略原因。12 个内容块按预览 XHTML 实际顺序编号，页脚编号与块 ID 顺序不同，单独显示被省略的边码。第 43 页复核双栏与表格。工作台标注仅用于复核。未重新识别或重新导出该项目。
+
+在仓库根目录运行 `npm --prefix frontend run build`、`node frontend/scripts/check-review.mjs`、`.venv-workbench/bin/python -m unittest discover -s tests -q`，前端构建、只读浏览器复验和 79 项 Python 测试通过。页面复验使用本机 18088 及上述既有项目，截图在 `.cache/workbench/review-editor/`。
+
 ## 当前全书交付
 
 2026-12-04 已将《经济学原理（第10版）微观经济学分册》全部 566 个 PDF 物理页接入独立项目。项目为 `5bad4e65-075c-42e2-9337-a9699dfe485a`，当前正式修订为 `221d964bacd7315766852bf1ef849522f5668028737e46b6d17aa77f5376dcec`。前 40 页沿用三个分段项目的 OCR；其余页来自同一 PDF 的 36 个 Advanced GPU 检查点所覆盖的全书扫描。工作台保留第 29 页可撤销的删行记录。[全书工作台](http://127.0.0.1:18088/?job=5bad4e65-075c-42e2-9337-a9699dfe485a&page=41) · [上一版全书核对数据](evidence/textbook-full-review.json)

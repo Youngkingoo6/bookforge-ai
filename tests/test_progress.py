@@ -31,3 +31,21 @@ class MinerUProgressTests(unittest.TestCase):
             self.assertEqual(mineru_progress(log, started_at=0, batch_size=10), ("recognizing", None))
             self.assertEqual(mineru_progress(log, started_at=log.stat().st_mtime + 1, batch_size=10),
                              ("starting", None))
+
+
+class EstimateTests(unittest.TestCase):
+    def test_counts_only_fresh_checkpoints_and_in_flight_extraction(self):
+        import os
+        from workbench.progress import scan_timing
+        with TemporaryDirectory() as tmp:
+            checkpoints = Path(tmp)
+            spans = [(2, 3), (9, 10), (21, 24), (27, 30)]
+            old = checkpoints / "2-3.json"
+            old.touch()
+            os.utime(old, (1, 1))
+            self.assertIsNone(scan_timing(spans, checkpoints, 5, 20, []))
+            (checkpoints / "9-10.json").touch()
+            batches = [{"extracted": 1}, {"extracted": 2}]
+            self.assertEqual(scan_timing(spans, checkpoints, 5, 25, batches), 25)
+            self.assertIsNone(scan_timing(spans, checkpoints, 5, 2, batches))
+            self.assertIsNone(scan_timing(spans, checkpoints, 5, 50, [{"extracted": 8}]))

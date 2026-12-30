@@ -15,12 +15,11 @@ async function checkedFetch(url: string) {
   return response
 }
 
-export function KindleTransfer({job}: {job: string}) {
+export function KindleTransfer({base}: {base: string}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
   const picker = (window as PickerWindow).showDirectoryPicker
-  const base = '/api/jobs/' + job
   const endpoint = base + '/kindle-usb'
 
   async function transfer() {
@@ -74,7 +73,7 @@ export function KindleTransfer({job}: {job: string}) {
       onCancel={e => { if (busy) e.preventDefault() }}>
       <form method="dialog">
         <h2 id="kindle-transfer-title">通过 USB 传到 Kindle</h2>
-        {picker && <><p>用 USB 数据线连接 Kindle，选择 Kindle 磁盘根目录。再次传输会更新本项目通过工作台写入的书籍。</p>
+        {picker && <><p>用 USB 数据线连接 Kindle，选择 Kindle 磁盘根目录。再次传输会更新本次导出的同名书籍。</p>
           <button className="button primary" type="button" disabled={busy} onClick={() => void transfer()}>选择 Kindle 磁盘并写入</button></>}
         <p>下载 USB 导入包后，可将书籍复制到 Kindle 的 documents 文件夹，封面缩略图复制到 system/thumbnails 文件夹。</p>
         <a className="button secondary" href={endpoint + '?archive=true'} download>下载 USB 导入包</a>
